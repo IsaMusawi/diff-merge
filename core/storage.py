@@ -1,0 +1,303 @@
+"""SQLite persistence layer for session snapshots, rollback checkpoints, history, and settings."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+
+@dataclass(slots=True)
+class SnapshotRecord:
+    """Represents a stored pre-merge or manual checkpoint snapshot."""
+
+    id: int
+    session_key: str
+    source_path: str
+    target_path: str
+    label: str
+    snapshot_type: str
+    source_content: str
+    target_content: str
+    hunks_remaining: int
+    created_at: str
+
+
+@dataclass(slots=True)
+class HistoryRecord:
+    """Represents a recently compared Source/Target file pair."""
+
+    id: int
+    source_path: str
+    target_path: str
+    last_opened_at: str
+    hunk_count: int
+
+
+class StorageManager:
+    """Manages SQLite state persistence in ~/.pymerge/pymerge_state.db."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        if db_path is None:
+            db_path = Path.home() / ".pymerge" / "pymerge_state.db"
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS comparison_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_path TEXT NOT NULL,
+                    target_path TEXT NOT NULL,
+                    last_opened_at TEXT NOT NULL,
+                    hunk_count INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(source_path, target_path)
+                );
+
+                CREATE TABLE IF NOT EXISTS session_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_key TEXT NOT NULL,
+                    source_path TEXT NOT NULL DEFAULT '',
+                    target_path TEXT NOT NULL DEFAULT '',
+                    label TEXT NOT NULL,
+                    snapshot_type TEXT NOT NULL DEFAULT 'checkpoint',
+                    source_content TEXT NOT NULL,
+                    target_content TEXT NOT NULL,
+                    hunks_remaining INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_snapshots_session_created
+                    ON session_snapshots (session_key, id DESC);
+                """
+            )
+
+    @staticmethod
+    def _utc_now_str() -> str:
+        return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
+    def build_session_key(source_path: str | None, target_path: str | None) -> str:
+        """Construct a deterministic session identifier for a Source/Target pair."""
+        src = source_path.strip() if source_path else "sample://config_local.py"
+        tgt = target_path.strip() if target_path else "sample://config_release.py"
+        return f"{src}::{tgt}"
+
+    # ------------------------------------------------------------------
+    # Key-Value Application Settings
+    # ------------------------------------------------------------------
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except (json.JSONDecodeError, TypeError):
+            return default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        payload = json.dumps(value)
+        now = self._utc_now_str()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, payload, now),
+            )
+
+    # ------------------------------------------------------------------
+    # Recent Comparison History
+    # ------------------------------------------------------------------
+
+    def record_comparison(
+        self,
+        source_path: str,
+        target_path: str,
+        hunk_count: int = 0,
+    ) -> None:
+        if not source_path or not target_path:
+            return
+        now = self._utc_now_str()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO comparison_history (source_path, target_path, last_opened_at, hunk_count)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source_path, target_path) DO UPDATE SET
+                    last_opened_at = excluded.last_opened_at,
+                    hunk_count = excluded.hunk_count
+                """,
+                (source_path, target_path, now, int(hunk_count)),
+            )
+
+    def get_recent_comparisons(self, limit: int = 12) -> list[HistoryRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, source_path, target_path, last_opened_at, hunk_count
+                FROM comparison_history
+                ORDER BY last_opened_at DESC, id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [
+            HistoryRecord(
+                id=int(r["id"]),
+                source_path=str(r["source_path"]),
+                target_path=str(r["target_path"]),
+                last_opened_at=str(r["last_opened_at"]),
+                hunk_count=int(r["hunk_count"]),
+            )
+            for r in rows
+        ]
+
+    def clear_history(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM comparison_history")
+
+    # ------------------------------------------------------------------
+    # Pre-Merge Session Snapshots & Rollback Checkpoints
+    # ------------------------------------------------------------------
+
+    def create_snapshot(
+        self,
+        session_key: str,
+        source_path: str,
+        target_path: str,
+        label: str,
+        snapshot_type: str,
+        source_content: str,
+        target_content: str,
+        hunks_remaining: int = 0,
+    ) -> int:
+        now = self._utc_now_str()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO session_snapshots (
+                    session_key,
+                    source_path,
+                    target_path,
+                    label,
+                    snapshot_type,
+                    source_content,
+                    target_content,
+                    hunks_remaining,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_key,
+                    source_path,
+                    target_path,
+                    label,
+                    snapshot_type,
+                    source_content,
+                    target_content,
+                    int(hunks_remaining),
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def get_snapshots(self, session_key: str, limit: int = 50) -> list[SnapshotRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, session_key, source_path, target_path, label, snapshot_type,
+                       source_content, target_content, hunks_remaining, created_at
+                FROM session_snapshots
+                WHERE session_key = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (session_key, max(1, int(limit))),
+            ).fetchall()
+        return [
+            SnapshotRecord(
+                id=int(r["id"]),
+                session_key=str(r["session_key"]),
+                source_path=str(r["source_path"]),
+                target_path=str(r["target_path"]),
+                label=str(r["label"]),
+                snapshot_type=str(r["snapshot_type"]),
+                source_content=str(r["source_content"]),
+                target_content=str(r["target_content"]),
+                hunks_remaining=int(r["hunks_remaining"]),
+                created_at=str(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    def get_snapshot_by_id(self, snapshot_id: int) -> SnapshotRecord | None:
+        with self._connect() as conn:
+            r = conn.execute(
+                """
+                SELECT id, session_key, source_path, target_path, label, snapshot_type,
+                       source_content, target_content, hunks_remaining, created_at
+                FROM session_snapshots
+                WHERE id = ?
+                """,
+                (int(snapshot_id),),
+            ).fetchone()
+        if r is None:
+            return None
+        return SnapshotRecord(
+            id=int(r["id"]),
+            session_key=str(r["session_key"]),
+            source_path=str(r["source_path"]),
+            target_path=str(r["target_path"]),
+            label=str(r["label"]),
+            snapshot_type=str(r["snapshot_type"]),
+            source_content=str(r["source_content"]),
+            target_content=str(r["target_content"]),
+            hunks_remaining=int(r["hunks_remaining"]),
+            created_at=str(r["created_at"]),
+        )
+
+    def delete_snapshot(self, snapshot_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM session_snapshots WHERE id = ?",
+                (int(snapshot_id),),
+            )
