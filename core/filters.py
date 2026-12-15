@@ -84,7 +84,6 @@ class LineNormalizer:
             try:
                 self._compiled_patterns.append(re.compile(raw))
             except re.error:
-                # Ignore malformed patterns defensively; UI validates before saving.
                 continue
 
     @staticmethod

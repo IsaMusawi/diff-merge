@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PyMerge Modern Windows 11 / VS Code-Inspired Stylesheet
+   PyMerge Modern Windows 11 / VS Code-Inspired Stylesheet (Phase 2)
    Supports dynamic [theme="dark"] (default) and [theme="light"] properties.
    ========================================================================== */
 
@@ -121,6 +121,11 @@ QLineEdit[theme="dark"]:focus {
     border: 1px solid #0078D4;
 }
 
+QCheckBox[theme="dark"] {
+    color: #CCCCCC;
+    spacing: 5px;
+}
+
 QLabel[theme="dark"]#SourceRoleBadge {
     background-color: #094771;
     color: #75BEFF;
@@ -195,6 +200,57 @@ QListWidget[theme="dark"]::item:hover {
 }
 
 QListWidget[theme="dark"]::item:selected {
+    background-color: #094771;
+    color: #FFFFFF;
+}
+
+QTabWidget[theme="dark"]::pane {
+    border: none;
+    background-color: #1E1E1E;
+}
+
+QTabBar[theme="dark"] {
+    background-color: #252526;
+}
+
+QTabBar[theme="dark"]::tab {
+    background-color: #2D2D30;
+    color: #9DA0A6;
+    padding: 6px 16px;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    margin-right: 2px;
+    font-weight: 600;
+}
+
+QTabBar[theme="dark"]::tab:selected {
+    background-color: #1E1E1E;
+    color: #FFFFFF;
+    border-top: 2px solid #0078D4;
+}
+
+QTreeWidget[theme="dark"] {
+    background-color: #1E1E1E;
+    color: #CCCCCC;
+    border: none;
+    outline: none;
+}
+
+QTreeWidget[theme="dark"] QHeaderView::section {
+    background-color: #252526;
+    color: #CCCCCC;
+    padding: 5px 8px;
+    border: none;
+    border-right: 1px solid #333337;
+    border-bottom: 1px solid #333337;
+    font-weight: 600;
+}
+
+QTreeWidget[theme="dark"]::item {
+    padding: 4px 6px;
+}
+
+QTreeWidget[theme="dark"]::item:selected {
     background-color: #094771;
     color: #FFFFFF;
 }
@@ -396,6 +452,11 @@ QLineEdit[theme="light"]:focus {
     border: 1px solid #0067C0;
 }
 
+QCheckBox[theme="light"] {
+    color: #1F2328;
+    spacing: 5px;
+}
+
 QLabel[theme="light"]#SourceRoleBadge {
     background-color: #DBEAFE;
     color: #004A8F;
@@ -470,6 +531,57 @@ QListWidget[theme="light"]::item:hover {
 }
 
 QListWidget[theme="light"]::item:selected {
+    background-color: #DBEAFE;
+    color: #004A8F;
+}
+
+QTabWidget[theme="light"]::pane {
+    border: none;
+    background-color: #FFFFFF;
+}
+
+QTabBar[theme="light"] {
+    background-color: #F3F3F3;
+}
+
+QTabBar[theme="light"]::tab {
+    background-color: #E5E7EB;
+    color: #4B5563;
+    padding: 6px 16px;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    margin-right: 2px;
+    font-weight: 600;
+}
+
+QTabBar[theme="light"]::tab:selected {
+    background-color: #FFFFFF;
+    color: #1F2328;
+    border-top: 2px solid #0067C0;
+}
+
+QTreeWidget[theme="light"] {
+    background-color: #FFFFFF;
+    color: #1F2328;
+    border: none;
+    outline: none;
+}
+
+QTreeWidget[theme="light"] QHeaderView::section {
+    background-color: #F3F4F6;
+    color: #1F2328;
+    padding: 5px 8px;
+    border: none;
+    border-right: 1px solid #D0D7DE;
+    border-bottom: 1px solid #D0D7DE;
+    font-weight: 600;
+}
+
+QTreeWidget[theme="light"]::item {
+    padding: 4px 6px;
+}
+
+QTreeWidget[theme="light"]::item:selected {
     background-color: #DBEAFE;
     color: #004A8F;
 }

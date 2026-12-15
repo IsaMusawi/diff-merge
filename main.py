@@ -1,4 +1,4 @@
-"""Application entry point for PyMerge."""
+"""Application entry point for PyMerge (Phase 2: File & Folder Compare)."""
 
 from __future__ import annotations
 
@@ -15,19 +15,19 @@ from ui.main_window import MainWindow
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="pymerge",
-        description="Visual 2-way file comparison and controlled one-way merge application.",
+        description="Visual 2-way file & folder comparison and controlled one-way merge application.",
     )
     parser.add_argument(
         "source",
         nargs="?",
         type=Path,
-        help="Optional path to editable Source file (left pane).",
+        help="Optional path to editable Source file or directory (left pane).",
     )
     parser.add_argument(
         "target",
         nargs="?",
         type=Path,
-        help="Optional path to read-only Target reference file (right pane).",
+        help="Optional path to read-only Target reference file or directory (right pane).",
     )
     parser.add_argument(
         "--theme",

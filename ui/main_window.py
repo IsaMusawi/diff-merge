@@ -1,4 +1,4 @@
-"""Main application window with modern ribbon toolbar, filter dialogs, and SQLite snapshot rollback."""
+"""Main application window with modern ribbon toolbar, File/Folder Compare tabs, and SQLite snapshots."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -24,6 +23,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStatusBar,
+    QTabWidget,
     QToolBar,
     QToolButton,
     QVBoxLayout,
@@ -34,6 +34,7 @@ from core.diff_engine import DiffEngine, DiffResult
 from core.filters import FilterConfig, validate_regex
 from core.storage import SnapshotRecord, StorageManager
 from ui.diff_editor import DiffEditorWidget
+from ui.folder_diff_widget import FolderCompareWidget
 
 SAMPLE_SOURCE_CODE = '''"""Payment gateway service configuration (Local Working Source)."""
 
@@ -211,7 +212,7 @@ class RegexFilterDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    """Primary PyMerge desktop window coordinating UI, DiffEngine, and SQLite Storage."""
+    """Primary PyMerge desktop window coordinating File/Folder UI, DiffEngines, and SQLite Storage."""
 
     def __init__(
         self,
@@ -237,16 +238,24 @@ class MainWindow(QMainWindow):
         saved_filters = FilterConfig.from_dict(self.storage.get_setting("filter_config"))
         self.filter_config = saved_filters
 
-        self.setWindowTitle("PyMerge — 2-Way Visual Diff & Controlled Merge")
-        self.resize(1440, 880)
+        self.setWindowTitle("PyMerge — 2-Way File & Folder Visual Diff + Controlled Merge")
+        self.resize(1460, 900)
 
         self._build_ui()
         self._setup_shortcuts()
         self._load_stylesheet()
         self.apply_theme(self.current_theme)
 
-        if initial_source and initial_target:
+        if initial_source and initial_target and initial_source.is_dir() and initial_target.is_dir():
+            self._load_demo_workspace()
+            self.open_folder_pair(initial_source, initial_target)
+        elif initial_source and initial_target:
             self.open_pair(initial_source, initial_target)
+        elif initial_source and initial_source.is_dir():
+            self._load_demo_workspace()
+            self.workspace_tabs.setCurrentIndex(1)
+            self.folder_compare.source_folder = initial_source.resolve()
+            self.folder_compare.src_folder_edit.setText(str(initial_source.resolve()))
         elif initial_source:
             self.open_source_file(initial_source)
         elif initial_target:
@@ -267,7 +276,7 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # 1. Modern Top Ribbon / Toolbar
+        # 1. Modern Top Ribbon / Toolbar Container
         ribbon_container = QWidget(self)
         ribbon_container.setObjectName("RibbonContainer")
         ribbon_layout = QVBoxLayout(ribbon_container)
@@ -280,7 +289,11 @@ class MainWindow(QMainWindow):
         ribbon_layout.addWidget(self.toolbar)
         root_layout.addWidget(ribbon_container)
 
-        # 2. Main Workspace Splitter (Left: 2-Way Diff Area | Right: SQLite Snapshots Dock)
+        # 2. Workspace Tabs (Tab 0: File Compare | Tab 1: Folder Compare)
+        self.workspace_tabs = QTabWidget(self)
+        self.workspace_tabs.currentChanged.connect(self._on_workspace_tab_changed)
+
+        # --- Tab 0: 2-Way File Compare + SQLite Snapshots Dock ---
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.main_splitter.setHandleWidth(3)
 
@@ -289,7 +302,6 @@ class MainWindow(QMainWindow):
         diff_vbox.setContentsMargins(0, 0, 0, 0)
         diff_vbox.setSpacing(0)
 
-        # Dual File Header Bars (Source vs Target)
         headers_row = QHBoxLayout()
         headers_row.setContentsMargins(0, 0, 0, 0)
         headers_row.setSpacing(0)
@@ -300,7 +312,6 @@ class MainWindow(QMainWindow):
         headers_row.addWidget(self.target_header, stretch=1)
         diff_vbox.addLayout(headers_row)
 
-        # Side-by-Side Diff Editor
         self.diff_editor = DiffEditorWidget(self)
         self.diff_editor.set_filter_config(self.filter_config)
         self.diff_editor.diff_updated.connect(self._on_diff_updated)
@@ -312,16 +323,24 @@ class MainWindow(QMainWindow):
 
         self.main_splitter.addWidget(diff_container)
 
-        # Right-hand SQLite Rollback & Checkpoint Panel
         self.snapshot_dock = self._create_snapshot_panel()
         self.main_splitter.addWidget(self.snapshot_dock)
         self.main_splitter.setStretchFactor(0, 4)
         self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setSizes([1120, 320])
+        self.main_splitter.setSizes([1140, 320])
 
-        root_layout.addWidget(self.main_splitter, stretch=1)
+        self.workspace_tabs.addTab(self.main_splitter, "File Compare")
 
-        # Populate toolbar after diff_editor and snapshot_dock are initialized
+        # --- Tab 1: 2-Way Folder Compare ---
+        self.folder_compare = FolderCompareWidget(self)
+        self.folder_compare.set_filter_config(self.filter_config)
+        self.folder_compare.file_pair_activated.connect(self._on_folder_file_pair_activated)
+        self.folder_compare.status_message.connect(self._on_folder_status_message)
+        self.workspace_tabs.addTab(self.folder_compare, "Folder Compare")
+
+        root_layout.addWidget(self.workspace_tabs, stretch=1)
+
+        # Populate toolbar AFTER diff_editor, folder_compare, and snapshot_dock exist
         self._populate_toolbar()
 
         # 3. Status Bar
@@ -335,8 +354,11 @@ class MainWindow(QMainWindow):
         self.status_bar.addPermanentWidget(self.filter_status_lbl)
         self.status_bar.addPermanentWidget(self.stats_lbl)
 
+        # Sync initial tab toolbar/status states AFTER all widgets and status labels exist
+        self._on_workspace_tab_changed(self.workspace_tabs.currentIndex())
+
     def _populate_toolbar(self) -> None:
-        # File Actions
+        # File & Folder Actions
         open_src_act = QAction("Open Source...", self)
         open_src_act.setToolTip("Choose editable Source file (Ctrl+O)")
         open_src_act.triggered.connect(lambda: self.open_source_file())
@@ -346,6 +368,11 @@ class MainWindow(QMainWindow):
         open_tgt_act.setToolTip("Choose read-only Target reference file (Ctrl+Shift+O)")
         open_tgt_act.triggered.connect(lambda: self.open_target_file())
         self.toolbar.addAction(open_tgt_act)
+
+        compare_folders_act = QAction("Compare Folders...", self)
+        compare_folders_act.setToolTip("Select Source and Target folders to compare (Ctrl+Shift+F)")
+        compare_folders_act.triggered.connect(self.open_folder_comparison)
+        self.toolbar.addAction(compare_folders_act)
 
         self.recent_btn = QToolButton(self)
         self.recent_btn.setText("Recent Pairs ▾")
@@ -366,8 +393,8 @@ class MainWindow(QMainWindow):
         self.toolbar.addAction(save_as_act)
 
         reload_act = QAction("Reload", self)
-        reload_act.setToolTip("Reload files from disk and recompute diff (F5)")
-        reload_act.triggered.connect(self.reload_files)
+        reload_act.setToolTip("Reload active file or folder comparison from disk (F5)")
+        reload_act.triggered.connect(self.reload_active_workspace)
         self.toolbar.addAction(reload_act)
 
         self.toolbar.addSeparator()
@@ -537,9 +564,10 @@ class MainWindow(QMainWindow):
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+O"), self, activated=lambda: self.open_source_file())
         QShortcut(QKeySequence("Ctrl+Shift+O"), self, activated=lambda: self.open_target_file())
+        QShortcut(QKeySequence("Ctrl+Shift+F"), self, activated=self.open_folder_comparison)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_source_file)
         QShortcut(QKeySequence("Ctrl+Shift+S"), self, activated=self.save_source_file_as)
-        QShortcut(QKeySequence("F5"), self, activated=self.reload_files)
+        QShortcut(QKeySequence("F5"), self, activated=self.reload_active_workspace)
         QShortcut(QKeySequence("F8"), self, activated=self.diff_editor.next_hunk)
         QShortcut(QKeySequence("Alt+Down"), self, activated=self.diff_editor.next_hunk)
         QShortcut(QKeySequence("F7"), self, activated=self.diff_editor.previous_hunk)
@@ -564,7 +592,6 @@ class MainWindow(QMainWindow):
         self.storage.set_setting("theme", theme_name)
         self.theme_toggle_act.setText("Light Mode" if theme_name == "dark" else "Dark Mode")
 
-        # Propagate dynamic "theme" property so QSS selectors re-evaluate cleanly
         widgets = [self, *self.findChildren(QWidget)]
         for widget in widgets:
             widget.setProperty("theme", theme_name)
@@ -572,12 +599,62 @@ class MainWindow(QMainWindow):
             widget.style().polish(widget)
 
         self.diff_editor.set_theme(theme_name)
+        self.folder_compare.set_theme(theme_name)
         self.update()
 
     def toggle_theme(self) -> None:
         next_theme = "light" if self.current_theme == "dark" else "dark"
         self.apply_theme(next_theme)
         self.status_message_lbl.setText(f"Switched to {next_theme.capitalize()} Mode")
+
+    # ------------------------------------------------------------------
+    # Workspace Tabs & Folder Compare Actions
+    # ------------------------------------------------------------------
+
+    def _on_workspace_tab_changed(self, index: int) -> None:
+        if not hasattr(self, "prev_diff_act") or not hasattr(self, "stats_lbl"):
+            return
+
+        is_file_tab = index == 0
+        has_hunks = (
+            self.diff_editor.diff_result is not None
+            and self.diff_editor.diff_result.stats.hunk_count > 0
+        )
+        self.prev_diff_act.setEnabled(is_file_tab and has_hunks)
+        self.next_diff_act.setEnabled(is_file_tab and has_hunks)
+        self.merge_current_act.setEnabled(is_file_tab and has_hunks)
+        self.merge_all_act.setEnabled(is_file_tab and has_hunks)
+        self.fold_act.setEnabled(is_file_tab)
+
+        if not is_file_tab and self.folder_compare.current_result is not None:
+            st = self.folder_compare.current_result.stats
+            self.stats_lbl.setText(
+                f"+{st.only_target_files} target-only   -{st.only_source_files} source-only   "
+                f"~{st.modified_files} modified   ={st.identical_files} identical"
+            )
+        elif is_file_tab and self.diff_editor.diff_result is not None:
+            self._on_diff_updated(self.diff_editor.diff_result)
+
+    def open_folder_comparison(self) -> None:
+        self.workspace_tabs.setCurrentIndex(1)
+        self.folder_compare.choose_both_folders()
+
+    def open_folder_pair(self, source_dir: Path, target_dir: Path) -> None:
+        self.workspace_tabs.setCurrentIndex(1)
+        self.folder_compare.open_folders(source_dir, target_dir)
+
+    def _on_folder_file_pair_activated(self, source_file: Path, target_file: Path) -> None:
+        self.workspace_tabs.setCurrentIndex(0)
+        self.open_pair(source_file, target_file)
+
+    def _on_folder_status_message(self, msg: str) -> None:
+        self.status_message_lbl.setText(msg)
+        if self.folder_compare.current_result is not None:
+            st = self.folder_compare.current_result.stats
+            self.stats_lbl.setText(
+                f"+{st.only_target_files} target-only   -{st.only_source_files} source-only   "
+                f"~{st.modified_files} modified   ={st.identical_files} identical"
+            )
 
     # ------------------------------------------------------------------
     # File Loading, Saving & Session Management
@@ -614,7 +691,7 @@ class MainWindow(QMainWindow):
             )
         self._refresh_snapshot_list()
         self.status_message_lbl.setText(
-            "Loaded interactive sample workspace — edit Source directly or merge hunks from Target"
+            "Loaded interactive sample workspace — use 'File Compare' or switch to 'Folder Compare'"
         )
 
     @staticmethod
@@ -641,10 +718,11 @@ class MainWindow(QMainWindow):
                 return
             file_path = Path(chosen)
 
-        if not file_path.exists():
+        if not file_path.is_file():
             QMessageBox.warning(self, "File Not Found", f"Source file does not exist:\n{file_path}")
             return
 
+        self.workspace_tabs.setCurrentIndex(0)
         src_text = self._read_text_file(file_path)
         tgt_text = self.diff_editor.get_target_text()
         self.source_path = file_path.resolve()
@@ -665,10 +743,11 @@ class MainWindow(QMainWindow):
                 return
             file_path = Path(chosen)
 
-        if not file_path.exists():
+        if not file_path.is_file():
             QMessageBox.warning(self, "File Not Found", f"Target file does not exist:\n{file_path}")
             return
 
+        self.workspace_tabs.setCurrentIndex(0)
         tgt_text = self._read_text_file(file_path)
         src_text = self.diff_editor.get_source_text()
         self.target_path = file_path.resolve()
@@ -684,7 +763,7 @@ class MainWindow(QMainWindow):
     def open_pair(self, source_path: Path, target_path: Path) -> None:
         if not self._confirm_discard_unsaved():
             return
-        if not source_path.exists() or not target_path.exists():
+        if not source_path.is_file() or not target_path.is_file():
             QMessageBox.warning(
                 self,
                 "Missing File",
@@ -692,6 +771,7 @@ class MainWindow(QMainWindow):
             )
             return
 
+        self.workspace_tabs.setCurrentIndex(0)
         src_text = self._read_text_file(source_path)
         tgt_text = self._read_text_file(target_path)
         self.source_path = source_path.resolve()
@@ -730,7 +810,7 @@ class MainWindow(QMainWindow):
             return self.save_source_file_as()
 
         content = self.diff_editor.get_source_text()
-        self.source_path.write_text(content, encoding="utf-8")
+        self.source_path.write_bytes(content.encode("utf-8"))
         self.diff_editor.set_dirty(False)
 
         hunks_left = (
@@ -749,6 +829,11 @@ class MainWindow(QMainWindow):
             hunks_remaining=hunks_left,
         )
         self._refresh_snapshot_list()
+
+        # Keep Folder Compare status in sync if an active folder comparison includes this file
+        if self.folder_compare.source_folder and self.folder_compare.target_folder:
+            self.folder_compare.refresh_comparison()
+
         self.status_message_lbl.setText(f"Saved Source to {self.source_path}")
         return True
 
@@ -764,6 +849,12 @@ class MainWindow(QMainWindow):
         self.source_path = Path(chosen).resolve()
         self.source_path_edit.setText(str(self.source_path))
         return self.save_source_file()
+
+    def reload_active_workspace(self) -> None:
+        if self.workspace_tabs.currentIndex() == 1:
+            self.folder_compare.refresh_comparison()
+            return
+        self.reload_files()
 
     def reload_files(self) -> None:
         if not self._confirm_discard_unsaved():
@@ -968,7 +1059,6 @@ class MainWindow(QMainWindow):
         if record is None:
             return
 
-        # Save a safety checkpoint before rolling back so rollback itself is reversible
         self._save_pre_merge_snapshot(f"Safety Backup before Rollback to #{snap_id}")
 
         self.diff_editor.load_buffers(
@@ -1000,6 +1090,10 @@ class MainWindow(QMainWindow):
         self.filter_config.ignore_case = self.ignore_case_act.isChecked()
         self.storage.set_setting("filter_config", self.filter_config.to_dict())
         self.diff_editor.set_filter_config(self.filter_config)
+        self.folder_compare.set_filter_config(self.filter_config)
+        self.filter_status_lbl.setText(
+            f"Filters: {self.filter_config.active_rule_count()} active"
+        )
 
     def _open_regex_dialog(self) -> None:
         dlg = RegexFilterDialog(
@@ -1011,24 +1105,30 @@ class MainWindow(QMainWindow):
             self.filter_config.regex_patterns = dlg.patterns()
             self.storage.set_setting("filter_config", self.filter_config.to_dict())
             self.diff_editor.set_filter_config(self.filter_config)
+            self.folder_compare.set_filter_config(self.filter_config)
+            self.filter_status_lbl.setText(
+                f"Filters: {self.filter_config.active_rule_count()} active"
+            )
 
     def _on_diff_updated(self, result: DiffResult) -> None:
         stats = result.stats
-        self.stats_lbl.setText(
-            f"+{stats.added_lines} added   -{stats.deleted_lines} removed   "
-            f"~{stats.modified_lines} modified   ={stats.unchanged_lines} unchanged"
-        )
+        if self.workspace_tabs.currentIndex() == 0:
+            self.stats_lbl.setText(
+                f"+{stats.added_lines} added   -{stats.deleted_lines} removed   "
+                f"~{stats.modified_lines} modified   ={stats.unchanged_lines} unchanged"
+            )
         self.source_eol_pill.setText(result.source_eol)
         self.target_eol_pill.setText(result.target_eol)
         self.filter_status_lbl.setText(
             f"Filters: {self.filter_config.active_rule_count()} active"
         )
 
+        is_file_tab = self.workspace_tabs.currentIndex() == 0
         has_hunks = stats.hunk_count > 0
-        self.prev_diff_act.setEnabled(has_hunks)
-        self.next_diff_act.setEnabled(has_hunks)
-        self.merge_current_act.setEnabled(has_hunks)
-        self.merge_all_act.setEnabled(has_hunks)
+        self.prev_diff_act.setEnabled(is_file_tab and has_hunks)
+        self.next_diff_act.setEnabled(is_file_tab and has_hunks)
+        self.merge_current_act.setEnabled(is_file_tab and has_hunks)
+        self.merge_all_act.setEnabled(is_file_tab and has_hunks)
 
     def _on_active_hunk_changed(self, current_1_based: int, total: int) -> None:
         self.hunk_counter_lbl.setText(f"Hunk {current_1_based} / {total}")

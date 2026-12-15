@@ -100,22 +100,202 @@ class DiffEngine:
     """Computes side-by-side 2-way diffs and executes controlled Target -> Source merges."""
 
     def __init__(self, context_lines: int = 3) -> None:
-        self.context_lines = max(0, context_lines)
+        self.context_lines = max(1, context_lines)
+
+    def compute_diff(
+        self,
+        source_text: str,
+        target_text: str,
+        filter_config: FilterConfig | None = None,
+    ) -> DiffResult:
+        """Compute line-level alignment, inline character spans, hunks, and fold regions."""
+        normalizer = LineNormalizer(filter_config)
+        source_eol = normalizer.detect_eol(source_text)
+        target_eol = normalizer.detect_eol(target_text)
+
+        raw_source = normalizer.split_lines(source_text)
+        raw_target = normalizer.split_lines(target_text)
+
+        norm_source = normalizer.normalize_lines(raw_source, eol_marker=source_eol)
+        norm_target = normalizer.normalize_lines(raw_target, eol_marker=target_eol)
+
+        matcher = difflib.SequenceMatcher(None, norm_source, norm_target, autojunk=False)
+        opcodes = matcher.get_opcodes()
+
+        rows: list[AlignedRow] = []
+        hunks: list[DiffHunk] = []
+        stats = DiffStats()
+
+        for tag, i1, i2, j1, j2 in opcodes:
+            if tag == "equal":
+                for offset in range(i2 - i1):
+                    src_idx = i1 + offset
+                    tgt_idx = j1 + offset
+                    rows.append(
+                        AlignedRow(
+                            row_index=len(rows),
+                            hunk_id=None,
+                            status="equal",
+                            source_line_no=src_idx + 1,
+                            target_line_no=tgt_idx + 1,
+                            source_insert_idx=src_idx,
+                            source_text=raw_source[src_idx],
+                            target_text=raw_target[tgt_idx],
+                        )
+                    )
+                    stats.unchanged_lines += 1
+                continue
+
+            hunk_id = len(hunks)
+            row_start = len(rows)
+            src_len = i2 - i1
+            tgt_len = j2 - j1
+
+            if tag == "replace":
+                paired = min(src_len, tgt_len)
+                for k in range(paired):
+                    src_idx = i1 + k
+                    tgt_idx = j1 + k
+                    src_line = raw_source[src_idx]
+                    tgt_line = raw_target[tgt_idx]
+                    src_spans, tgt_spans = self._compute_inline_spans(src_line, tgt_line)
+                    rows.append(
+                        AlignedRow(
+                            row_index=len(rows),
+                            hunk_id=hunk_id,
+                            status="replace",
+                            source_line_no=src_idx + 1,
+                            target_line_no=tgt_idx + 1,
+                            source_insert_idx=src_idx,
+                            source_text=src_line,
+                            target_text=tgt_line,
+                            source_spans=src_spans,
+                            target_spans=tgt_spans,
+                        )
+                    )
+                    stats.modified_lines += 1
+
+                if src_len > paired:
+                    for k in range(paired, src_len):
+                        src_idx = i1 + k
+                        rows.append(
+                            AlignedRow(
+                                row_index=len(rows),
+                                hunk_id=hunk_id,
+                                status="delete",
+                                source_line_no=src_idx + 1,
+                                target_line_no=None,
+                                source_insert_idx=src_idx,
+                                source_text=raw_source[src_idx],
+                                target_text="",
+                            )
+                        )
+                        stats.deleted_lines += 1
+
+                if tgt_len > paired:
+                    for k in range(paired, tgt_len):
+                        tgt_idx = j1 + k
+                        rows.append(
+                            AlignedRow(
+                                row_index=len(rows),
+                                hunk_id=hunk_id,
+                                status="insert",
+                                source_line_no=None,
+                                target_line_no=tgt_idx + 1,
+                                source_insert_idx=i2,
+                                source_text="",
+                                target_text=raw_target[tgt_idx],
+                            )
+                        )
+                        stats.added_lines += 1
+
+                summary = f"Replace Source L{i1 + 1}–{i2} with Target L{j1 + 1}–{j2}"
+                hunk_status: Literal["replace", "delete", "insert"] = "replace"
+
+            elif tag == "delete":
+                for k in range(src_len):
+                    src_idx = i1 + k
+                    rows.append(
+                        AlignedRow(
+                            row_index=len(rows),
+                            hunk_id=hunk_id,
+                            status="delete",
+                            source_line_no=src_idx + 1,
+                            target_line_no=None,
+                            source_insert_idx=src_idx,
+                            source_text=raw_source[src_idx],
+                            target_text="",
+                        )
+                    )
+                    stats.deleted_lines += 1
+
+                summary = f"Remove Source-only L{i1 + 1}–{i2}"
+                hunk_status = "delete"
+
+            else:  # tag == "insert"
+                for k in range(tgt_len):
+                    tgt_idx = j1 + k
+                    rows.append(
+                        AlignedRow(
+                            row_index=len(rows),
+                            hunk_id=hunk_id,
+                            status="insert",
+                            source_line_no=None,
+                            target_line_no=tgt_idx + 1,
+                            source_insert_idx=i1,
+                            source_text="",
+                            target_text=raw_target[tgt_idx],
+                        )
+                    )
+                    stats.added_lines += 1
+
+                summary = f"Insert Target L{j1 + 1}–{j2} at Source L{i1 + 1}"
+                hunk_status = "insert"
+
+            row_end = len(rows)
+            hunks.append(
+                DiffHunk(
+                    hunk_id=hunk_id,
+                    status=hunk_status,
+                    row_start=row_start,
+                    row_end=row_end,
+                    source_start=i1,
+                    source_end=i2,
+                    target_start=j1,
+                    target_end=j2,
+                    summary=summary,
+                )
+            )
+
+        stats.hunk_count = len(hunks)
+        fold_regions = self._compute_fold_regions(rows)
+
+        return DiffResult(
+            rows=rows,
+            hunks=hunks,
+            fold_regions=fold_regions,
+            stats=stats,
+            source_eol=source_eol,
+            target_eol=target_eol,
+        )
 
     @staticmethod
     def _compute_inline_spans(
         source_line: str,
         target_line: str,
     ) -> tuple[list[InlineSpan], list[InlineSpan]]:
-        """Compute character-level changed ranges for a modified line pair."""
+        """Compute intra-line character spans for modified line pairs."""
+        if not source_line and not target_line:
+            return [], []
+
+        char_matcher = difflib.SequenceMatcher(None, source_line, target_line, autojunk=False)
+        if char_matcher.quick_ratio() < 0.25:
+            return [], []
+
         src_spans: list[InlineSpan] = []
         tgt_spans: list[InlineSpan] = []
 
-        if source_line == target_line:
-            return src_spans, tgt_spans
-
-        matcher = difflib.SequenceMatcher(None, source_line, target_line, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        for tag, i1, i2, j1, j2 in char_matcher.get_opcodes():
             if tag == "equal":
                 continue
             if tag == "replace":
@@ -132,14 +312,16 @@ class DiffEngine:
 
         return src_spans, tgt_spans
 
-    def _build_fold_regions(self, rows: list[AlignedRow]) -> list[FoldRegion]:
-        """Identify collapsible runs of unchanged rows while keeping context padding."""
+    def _compute_fold_regions(self, rows: list[AlignedRow]) -> list[FoldRegion]:
+        """Identify contiguous runs of equal rows eligible for context folding."""
         regions: list[FoldRegion] = []
         total = len(rows)
         if total == 0:
             return regions
 
         idx = 0
+        min_collapsible = self.context_lines * 2 + 2
+
         while idx < total:
             if rows[idx].status != "equal":
                 idx += 1
@@ -150,11 +332,13 @@ class DiffEngine:
                 idx += 1
             run_end = idx
 
-            fold_start = run_start + self.context_lines if run_start > 0 else run_start
-            fold_end = run_end - self.context_lines if run_end < total else run_end
+            top_pad = 0 if run_start == 0 else self.context_lines
+            bottom_pad = 0 if run_end == total else self.context_lines
 
-            # Require at least 3 rows so collapsing hides at least 2 lines under the fold header
-            if fold_end - fold_start >= 3:
+            fold_start = run_start + top_pad
+            fold_end = run_end - bottom_pad
+
+            if fold_end - fold_start >= max(3, min_collapsible - (top_pad + bottom_pad)):
                 regions.append(
                     FoldRegion(
                         fold_id=len(regions),
@@ -166,157 +350,16 @@ class DiffEngine:
 
         return regions
 
-    def compute_diff(
-        self,
-        source_text: str,
-        target_text: str,
-        filter_config: FilterConfig | None = None,
-    ) -> DiffResult:
-        """Align Source and Target texts into rows, hunks, inline spans, and fold regions."""
-        source_eol = LineNormalizer.detect_eol(source_text)
-        target_eol = LineNormalizer.detect_eol(target_text)
-
-        src_lines = LineNormalizer.split_lines(source_text)
-        tgt_lines = LineNormalizer.split_lines(target_text)
-
-        normalizer = LineNormalizer(filter_config)
-        norm_src = normalizer.normalize_lines(src_lines, eol_marker=source_eol)
-        norm_tgt = normalizer.normalize_lines(tgt_lines, eol_marker=target_eol)
-
-        matcher = difflib.SequenceMatcher(None, norm_src, norm_tgt, autojunk=False)
-
-        rows: list[AlignedRow] = []
-        hunks: list[DiffHunk] = []
-        stats = DiffStats()
-
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "equal":
-                for offset in range(i2 - i1):
-                    s_idx = i1 + offset
-                    t_idx = j1 + offset
-                    rows.append(
-                        AlignedRow(
-                            row_index=len(rows),
-                            hunk_id=None,
-                            status="equal",
-                            source_line_no=s_idx + 1,
-                            target_line_no=t_idx + 1,
-                            source_insert_idx=s_idx,
-                            source_text=src_lines[s_idx],
-                            target_text=tgt_lines[t_idx],
-                        )
-                    )
-                    stats.unchanged_lines += 1
-                continue
-
-            hunk_status: Literal["replace", "delete", "insert"] = (
-                "replace" if tag == "replace" else ("delete" if tag == "delete" else "insert")
-            )
-            hunk_id = len(hunks)
-            row_start = len(rows)
-
-            src_count = i2 - i1
-            tgt_count = j2 - j1
-            pair_count = max(src_count, tgt_count)
-
-            for k in range(pair_count):
-                has_src = k < src_count
-                has_tgt = k < tgt_count
-
-                if has_src and has_tgt:
-                    s_idx = i1 + k
-                    t_idx = j1 + k
-                    s_text = src_lines[s_idx]
-                    t_text = tgt_lines[t_idx]
-                    s_spans, t_spans = self._compute_inline_spans(s_text, t_text)
-                    rows.append(
-                        AlignedRow(
-                            row_index=len(rows),
-                            hunk_id=hunk_id,
-                            status="replace",
-                            source_line_no=s_idx + 1,
-                            target_line_no=t_idx + 1,
-                            source_insert_idx=s_idx,
-                            source_text=s_text,
-                            target_text=t_text,
-                            source_spans=s_spans,
-                            target_spans=t_spans,
-                        )
-                    )
-                    stats.modified_lines += 1
-                elif has_src:
-                    s_idx = i1 + k
-                    s_text = src_lines[s_idx]
-                    s_spans = [InlineSpan(0, len(s_text), "delete")] if s_text else []
-                    rows.append(
-                        AlignedRow(
-                            row_index=len(rows),
-                            hunk_id=hunk_id,
-                            status="delete",
-                            source_line_no=s_idx + 1,
-                            target_line_no=None,
-                            source_insert_idx=s_idx,
-                            source_text=s_text,
-                            target_text="",
-                            source_spans=s_spans,
-                            target_spans=[],
-                        )
-                    )
-                    stats.deleted_lines += 1
-                else:
-                    t_idx = j1 + k
-                    t_text = tgt_lines[t_idx]
-                    t_spans = [InlineSpan(0, len(t_text), "insert")] if t_text else []
-                    rows.append(
-                        AlignedRow(
-                            row_index=len(rows),
-                            hunk_id=hunk_id,
-                            status="insert",
-                            source_line_no=None,
-                            target_line_no=t_idx + 1,
-                            source_insert_idx=i2,
-                            source_text="",
-                            target_text=t_text,
-                            source_spans=[],
-                            target_spans=t_spans,
-                        )
-                    )
-                    stats.added_lines += 1
-
-            summary = (
-                f"Hunk #{hunk_id + 1}: {hunk_status} "
-                f"(src {i1 + 1}..{i2}, tgt {j1 + 1}..{j2})"
-            )
-            hunks.append(
-                DiffHunk(
-                    hunk_id=hunk_id,
-                    status=hunk_status,
-                    row_start=row_start,
-                    row_end=len(rows),
-                    source_start=i1,
-                    source_end=i2,
-                    target_start=j1,
-                    target_end=j2,
-                    summary=summary,
-                )
-            )
-
-        stats.hunk_count = len(hunks)
-        fold_regions = self._build_fold_regions(rows)
-
-        return DiffResult(
-            rows=rows,
-            hunks=hunks,
-            fold_regions=fold_regions,
-            stats=stats,
-            source_eol=source_eol,
-            target_eol=target_eol,
-        )
-
     @staticmethod
-    def _join_lines(lines: list[str], eol_style: str) -> str:
+    def _join_with_eol(lines: list[str], eol_style: str, had_trailing_newline: bool) -> str:
+        """Reconstruct buffer text preserving original line-ending style."""
         sep = "\r\n" if eol_style == "CRLF" else "\n"
-        return sep.join(lines)
+        if not lines:
+            return ""
+        joined = sep.join(lines)
+        if had_trailing_newline:
+            joined += sep
+        return joined
 
     def apply_hunk_to_source(
         self,
@@ -324,41 +367,47 @@ class DiffEngine:
         target_text: str,
         hunk: DiffHunk,
     ) -> str:
-        """Replace Source lines in a diff hunk with the corresponding Target lines."""
-        source_eol = LineNormalizer.detect_eol(source_text)
-        src_lines = LineNormalizer.split_lines(source_text)
-        tgt_lines = LineNormalizer.split_lines(target_text)
+        """Merge a single DiffHunk from Target into Source (one-way)."""
+        eol_style = LineNormalizer.detect_eol(source_text)
+        had_trailing_nl = source_text.endswith(("\n", "\r"))
 
-        replacement = tgt_lines[hunk.target_start : hunk.target_end]
+        source_lines = LineNormalizer.split_lines(source_text)
+        target_lines = LineNormalizer.split_lines(target_text)
+
+        incoming_slice = target_lines[hunk.target_start : hunk.target_end]
         merged_lines = (
-            src_lines[: hunk.source_start]
-            + replacement
-            + src_lines[hunk.source_end :]
+            source_lines[: hunk.source_start]
+            + incoming_slice
+            + source_lines[hunk.source_end :]
         )
-        return self._join_lines(merged_lines, source_eol)
+        return self._join_with_eol(merged_lines, eol_style, had_trailing_nl)
 
     def apply_single_row_to_source(
         self,
         source_text: str,
         row: AlignedRow,
     ) -> str:
-        """Apply a single aligned row change from Target into Source."""
-        source_eol = LineNormalizer.detect_eol(source_text)
-        src_lines = LineNormalizer.split_lines(source_text)
+        """Merge a single AlignedRow change from Target into Source."""
+        if row.status == "equal":
+            return source_text
+
+        eol_style = LineNormalizer.detect_eol(source_text)
+        had_trailing_nl = source_text.endswith(("\n", "\r"))
+        source_lines = LineNormalizer.split_lines(source_text)
 
         if row.status == "replace" and row.source_line_no is not None:
             idx = row.source_line_no - 1
-            if 0 <= idx < len(src_lines):
-                src_lines[idx] = row.target_text
+            if 0 <= idx < len(source_lines):
+                source_lines[idx] = row.target_text
         elif row.status == "delete" and row.source_line_no is not None:
             idx = row.source_line_no - 1
-            if 0 <= idx < len(src_lines):
-                del src_lines[idx]
-        elif row.status == "insert" and row.source_line_no is None:
-            insert_at = max(0, min(row.source_insert_idx, len(src_lines)))
-            src_lines.insert(insert_at, row.target_text)
+            if 0 <= idx < len(source_lines):
+                del source_lines[idx]
+        elif row.status == "insert":
+            insert_at = max(0, min(row.source_insert_idx, len(source_lines)))
+            source_lines.insert(insert_at, row.target_text)
 
-        return self._join_lines(src_lines, source_eol)
+        return self._join_with_eol(source_lines, eol_style, had_trailing_nl)
 
     def apply_all_hunks_to_source(
         self,
@@ -366,18 +415,22 @@ class DiffEngine:
         target_text: str,
         filter_config: FilterConfig | None = None,
     ) -> str:
-        """Apply all active difference hunks from Target into Source."""
-        source_eol = LineNormalizer.detect_eol(source_text)
-        result = self.compute_diff(source_text, target_text, filter_config=filter_config)
-        if not result.hunks:
+        """Merge all active hunks from Target into Source."""
+        diff_res = self.compute_diff(source_text, target_text, filter_config=filter_config)
+        if not diff_res.hunks:
             return source_text
 
-        src_lines = LineNormalizer.split_lines(source_text)
-        tgt_lines = LineNormalizer.split_lines(target_text)
+        eol_style = LineNormalizer.detect_eol(source_text)
+        had_trailing_nl = source_text.endswith(("\n", "\r"))
+        source_lines = LineNormalizer.split_lines(source_text)
+        target_lines = LineNormalizer.split_lines(target_text)
 
-        for hunk in reversed(result.hunks):
-            src_lines[hunk.source_start : hunk.source_end] = tgt_lines[
-                hunk.target_start : hunk.target_end
-            ]
+        for hunk in reversed(diff_res.hunks):
+            incoming = target_lines[hunk.target_start : hunk.target_end]
+            source_lines = (
+                source_lines[: hunk.source_start]
+                + incoming
+                + source_lines[hunk.source_end :]
+            )
 
-        return self._join_lines(src_lines, source_eol)
+        return self._join_with_eol(source_lines, eol_style, had_trailing_nl)

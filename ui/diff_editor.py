@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -17,9 +17,7 @@ from PyQt6.QtGui import (
     QPaintEvent,
     QPen,
     QResizeEvent,
-    QTextBlock,
     QTextBlockUserData,
-    QTextCharFormat,
     QTextCursor,
     QTextFormat,
 )
@@ -27,7 +25,6 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QPlainTextEdit,
-    QSizePolicy,
     QTextEdit,
     QToolTip,
     QWidget,
@@ -50,14 +47,12 @@ class EditorThemeColors:
     current_line_bg: QColor
     spacer_bg: QColor
     spacer_hatch: QColor
-    # Diff row tints
     replace_line_bg: QColor
     replace_inline_bg: QColor
     insert_line_bg: QColor
     insert_inline_bg: QColor
     delete_line_bg: QColor
     delete_inline_bg: QColor
-    # Hunk connectors & active focus
     replace_ribbon: QColor
     insert_ribbon: QColor
     delete_ribbon: QColor
@@ -245,7 +240,6 @@ class CodeDiffPane(QPlainTextEdit):
     def gutter_width(self) -> int:
         digits = max(4, len(str(max(1, self.blockCount()))))
         num_width = self.fontMetrics().horizontalAdvance("9") * digits
-        # Extra space for fold indicator (18px) and merge action button on Target (24px)
         action_space = 44 if self.role == "target" else 22
         return 14 + num_width + action_space
 
@@ -266,9 +260,11 @@ class CodeDiffPane(QPlainTextEdit):
         self.gutter.setGeometry(QRect(cr.left(), cr.top(), self.gutter_width(), cr.height()))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        # If the user types while the cursor sits on a visual spacer line in the editable Source,
-        # promote that block to a real line so their edit is preserved cleanly.
-        if not self.isReadOnly() and event.text() and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        if (
+            not self.isReadOnly()
+            and event.text()
+            and not event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
             block = self.textCursor().block()
             data = block.userData()
             if isinstance(data, RowBlockData) and data.is_spacer:
@@ -360,7 +356,6 @@ class CodeDiffPane(QPlainTextEdit):
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
 
-        # Paint subtle diagonal hatch on spacer rows and fold summary pills on collapsed headers
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -379,11 +374,17 @@ class CodeDiffPane(QPlainTextEdit):
                         painter.fillRect(row_rect, hatch_brush)
 
                     if data.is_fold_header and data.folded_count > 0:
-                        badge_text = f" ⋯ {data.folded_count} identical lines folded (click gutter to expand) "
+                        badge_text = (
+                            f" ⋯ {data.folded_count} identical lines folded "
+                            "(click gutter to expand) "
+                        )
                         fm = painter.fontMetrics()
                         bw = fm.horizontalAdvance(badge_text) + 12
                         bh = max(14, (bottom - top) - 4)
-                        bx = min(vp_width - bw - 12, max(12, fm.horizontalAdvance(block.text()) + 24))
+                        bx = min(
+                            vp_width - bw - 12,
+                            max(12, fm.horizontalAdvance(block.text()) + 24),
+                        )
                         by = top + ((bottom - top) - bh) // 2
                         badge_rect = QRectF(bx, by, bw, bh)
                         painter.setPen(Qt.PenStyle.NoPen)
@@ -429,7 +430,6 @@ class CodeDiffPane(QPlainTextEdit):
                 is_current = block.blockNumber() == cursor_block_num
 
                 if isinstance(data, RowBlockData):
-                    # Status accent stripe on left edge of gutter
                     if data.status == "replace":
                         painter.fillRect(0, top, 3, row_h, self.colors.replace_inline_bg)
                     elif data.status == "insert":
@@ -437,7 +437,6 @@ class CodeDiffPane(QPlainTextEdit):
                     elif data.status == "delete":
                         painter.fillRect(0, top, 3, row_h, self.colors.delete_inline_bg)
 
-                    # Line number
                     num_right = gw - (42 if self.role == "target" else 22)
                     line_str = str(data.line_no) if data.line_no is not None else "·"
                     painter.setPen(
@@ -452,7 +451,6 @@ class CodeDiffPane(QPlainTextEdit):
                         line_str,
                     )
 
-                    # Fold toggle icon
                     if data.fold_region_id is not None:
                         fold_rect = QRect(num_right + 3, top + 2, 16, max(12, row_h - 4))
                         glyph = "▸" if data.is_fold_header else "▾"
@@ -460,7 +458,6 @@ class CodeDiffPane(QPlainTextEdit):
                         painter.drawText(fold_rect, Qt.AlignmentFlag.AlignCenter, glyph)
                         self._gutter_hit_targets.append((fold_rect, "fold", data.fold_region_id))
 
-                    # One-way single-line merge button on Target pane for changed rows
                     if self.role == "target" and data.status in ("replace", "insert", "delete"):
                         btn_rect = QRect(gw - 22, top + 2, 18, max(12, row_h - 4))
                         is_hovered = self.gutter._hovered_row == data.row_index
@@ -621,7 +618,6 @@ class DiffConnectorBridge(QWidget):
             painter.drawPath(path)
             self._ribbon_paths.append((path, hunk.hunk_id))
 
-            # Draw central hunk-merge pill button (⇐)
             mid_y = ((s_top + s_bot) * 0.5 + (t_top + t_bot) * 0.5) * 0.5
             btn_w, btn_h = 26.0, 20.0
             btn_rect = QRectF((w - btn_w) * 0.5, mid_y - btn_h * 0.5, btn_w, btn_h)
@@ -731,7 +727,6 @@ class DiffOverviewBar(QWidget):
                 color = self.colors.delete_inline_bg
             painter.fillRect(2, y, w - 4, band_h, color)
 
-        # Viewport lens
         vp_top = int(self.viewport_fraction[0] * h)
         vp_bot = max(vp_top + 8, int(self.viewport_fraction[1] * h))
         painter.setPen(QPen(self.colors.active_hunk_border, 1))
@@ -750,11 +745,11 @@ class DiffOverviewBar(QWidget):
 class DiffEditorWidget(QWidget):
     """Complete side-by-side 2-way comparison and controlled one-way merge widget."""
 
-    diff_updated = pyqtSignal(object)  # Emits DiffResult
+    diff_updated = pyqtSignal(object)
     source_modified = pyqtSignal(bool)
     merge_hunk_requested = pyqtSignal(int)
     merge_row_requested = pyqtSignal(int)
-    active_hunk_changed = pyqtSignal(int, int)  # (current_1_based, total_hunks)
+    active_hunk_changed = pyqtSignal(int, int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -779,7 +774,6 @@ class DiffEditorWidget(QWidget):
         layout.addWidget(self.target_pane, stretch=1)
         layout.addWidget(self.overview_bar, stretch=0)
 
-        # Debounced live re-diff timer when the user edits the Source buffer manually
         self._live_diff_timer = QTimer(self)
         self._live_diff_timer.setSingleShot(True)
         self._live_diff_timer.setInterval(320)
@@ -796,7 +790,6 @@ class DiffEditorWidget(QWidget):
         self.source_pane.hunk_focused.connect(self._set_active_hunk)
         self.target_pane.hunk_focused.connect(self._set_active_hunk)
 
-        # Synchronized vertical and horizontal scrollbars
         self.source_pane.verticalScrollBar().valueChanged.connect(self._sync_from_source_vscroll)
         self.target_pane.verticalScrollBar().valueChanged.connect(self._sync_from_target_vscroll)
         self.source_pane.horizontalScrollBar().valueChanged.connect(self._sync_from_source_hscroll)
@@ -900,11 +893,8 @@ class DiffEditorWidget(QWidget):
         return self._is_dirty
 
     def set_dirty(self, dirty: bool) -> None:
-        if self._is_dirty != dirty:
-            self._is_dirty = dirty
-            self.source_modified.emit(dirty)
-        else:
-            self.source_modified.emit(dirty)
+        self._is_dirty = dirty
+        self.source_modified.emit(dirty)
 
     def _populate_panes(self, result: DiffResult) -> None:
         self.source_pane._suppress_change_signal = True
@@ -973,7 +963,6 @@ class DiffEditorWidget(QWidget):
         hidden_rows: set[int] = set()
         for region in self.diff_result.fold_regions:
             if region.collapsed:
-                # Keep row_start visible as the fold header badge; hide row_start+1 .. row_end-1
                 for r_idx in range(region.row_start + 1, region.row_end):
                     hidden_rows.add(r_idx)
 
@@ -1011,10 +1000,6 @@ class DiffEditorWidget(QWidget):
 
     def _on_live_source_edited(self) -> None:
         self.recompute_diff(preserve_scroll=True)
-
-    # ------------------------------------------------------------------
-    # Hunk Navigation & Scrolling
-    # ------------------------------------------------------------------
 
     def _set_active_hunk(self, hunk_id: int, scroll: bool = False) -> None:
         if self.diff_result is None or not self.diff_result.hunks:
