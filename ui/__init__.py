@@ -1,7 +1,14 @@
-"""PyQt6 UI components and styling for PyMerge."""
+"""Paket antarmuka pengguna PyQt6 untuk PyMerge Studio."""
 
-from ui.diff_editor import DiffEditorWidget
-from ui.folder_diff_widget import FolderCompareWidget
-from ui.main_window import MainWindow
+from ui.diff_editor_view import DiffEditorView
+from ui.linking_canvas import HunkVisualConnection, LinkingCanvas
+from ui.overview_strip import OverviewStrip
+from ui.ribbon_bar import RibbonBar
 
-__all__ = ["DiffEditorWidget", "FolderCompareWidget", "MainWindow"]
+__all__ = [
+    "DiffEditorView",
+    "HunkVisualConnection",
+    "LinkingCanvas",
+    "OverviewStrip",
+    "RibbonBar",
+]

@@ -1,1 +1,9 @@
-PyQt6>=6.6.0
+PyQt6>=6.6.1
+diff-match-patch>=20230430
+Pillow>=10.2.0
+numpy>=1.26.4
+python-docx>=1.1.0
+openpyxl>=3.1.2
+pypdf>=4.1.0
+odfpy>=1.4.1
+striprtf>=0.0.26

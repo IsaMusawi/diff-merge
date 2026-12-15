@@ -1,43 +1,40 @@
-"""Core diffing, folder comparison, filtering, and SQLite persistence engines for PyMerge."""
+"""Paket logika inti perbandingan, filter, synchronization links, dan sinkronisasi folder."""
 
 from core.diff_engine import (
-    AlignedRow,
     DiffEngine,
     DiffHunk,
-    DiffResult,
-    DiffStats,
-    FoldRegion,
+    DiffOpType,
     InlineSpan,
+    MergeConflictStatus,
+    ThreeWayDiffResult,
+    ThreeWayHunk,
+    TwoWayDiffResult,
 )
-from core.filters import FilterConfig, LineNormalizer, validate_regex
-from core.folder_diff import (
-    DEFAULT_IGNORED_NAMES,
-    FolderDiffEngine,
-    FolderDiffEntry,
-    FolderDiffResult,
-    FolderDiffStats,
-    FolderEntryStatus,
+from core.filters import FilterConfig, LinePreProcessor, RegexFilterRule
+from core.folder_sync import (
+    FileCompareStatus,
+    FolderEntryNode,
+    FolderScanner,
+    OneWayFolderSynchronizer,
 )
-from core.storage import HistoryRecord, SnapshotRecord, StorageManager
+from core.sync_links import SyncLink, SyncLinkManager
 
 __all__ = [
-    "AlignedRow",
-    "DEFAULT_IGNORED_NAMES",
     "DiffEngine",
     "DiffHunk",
-    "DiffResult",
-    "DiffStats",
+    "DiffOpType",
+    "FileCompareStatus",
     "FilterConfig",
-    "FoldRegion",
-    "FolderDiffEngine",
-    "FolderDiffEntry",
-    "FolderDiffResult",
-    "FolderDiffStats",
-    "FolderEntryStatus",
-    "HistoryRecord",
+    "FolderEntryNode",
+    "FolderScanner",
     "InlineSpan",
-    "LineNormalizer",
-    "SnapshotRecord",
-    "StorageManager",
-    "validate_regex",
+    "LinePreProcessor",
+    "MergeConflictStatus",
+    "OneWayFolderSynchronizer",
+    "RegexFilterRule",
+    "SyncLink",
+    "SyncLinkManager",
+    "ThreeWayDiffResult",
+    "ThreeWayHunk",
+    "TwoWayDiffResult",
 ]

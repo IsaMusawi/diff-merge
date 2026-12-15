@@ -1,4 +1,4 @@
-"""Comparison filter configuration and line normalization utilities."""
+"""Pre-processor untuk normalisasi whitespace, line endings (CRLF/LF), dan filter Regex."""
 
 from __future__ import annotations
 
@@ -6,124 +6,96 @@ import re
 from dataclasses import dataclass, field
 
 
-def validate_regex(pattern: str) -> tuple[bool, str]:
-    """Validate a regular expression string.
+@dataclass(slots=True)
+class RegexFilterRule:
+    """Aturan substitusi pola Regular Expression sebelum perbandingan baris."""
 
-    Returns:
-        Tuple of (is_valid, error_message).
-    """
-    if not pattern:
-        return False, "Pattern cannot be empty."
-    try:
-        re.compile(pattern)
-        return True, ""
-    except re.error as exc:
-        return False, str(exc)
+    name: str
+    pattern: str
+    replacement: str = ""
+    enabled: bool = True
+    description: str = ""
 
 
 @dataclass(slots=True)
 class FilterConfig:
-    """Configuration rules controlling how lines are normalized prior to diffing."""
+    """Konfigurasi pemfilteran teks untuk mesin diff dan perbandingan folder."""
 
     ignore_whitespace: bool = False
-    ignore_eol: bool = True
+    ignore_all_whitespace: bool = False
+    ignore_blank_lines: bool = False
+    ignore_line_endings: bool = True
     ignore_case: bool = False
-    regex_patterns: list[str] = field(default_factory=list)
-
-    def active_rule_count(self) -> int:
-        """Count enabled comparison filters."""
-        count = 0
-        if self.ignore_whitespace:
-            count += 1
-        if self.ignore_eol:
-            count += 1
-        if self.ignore_case:
-            count += 1
-        count += len([p for p in self.regex_patterns if p.strip()])
-        return count
-
-    def to_dict(self) -> dict[str, object]:
-        """Serialize configuration to a JSON-compatible dictionary."""
-        return {
-            "ignore_whitespace": self.ignore_whitespace,
-            "ignore_eol": self.ignore_eol,
-            "ignore_case": self.ignore_case,
-            "regex_patterns": list(self.regex_patterns),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, object] | None) -> FilterConfig:
-        """Deserialize configuration from a dictionary."""
-        if not data:
-            return cls()
-        raw_patterns = data.get("regex_patterns", [])
-        patterns = [str(p) for p in raw_patterns] if isinstance(raw_patterns, list) else []
-        return cls(
-            ignore_whitespace=bool(data.get("ignore_whitespace", False)),
-            ignore_eol=bool(data.get("ignore_eol", True)),
-            ignore_case=bool(data.get("ignore_case", False)),
-            regex_patterns=patterns,
-        )
+    regex_rules: list[RegexFilterRule] = field(default_factory=list)
 
 
-class LineNormalizer:
-    """Applies whitespace, EOL, case, and regex ignore rules to text lines."""
+class LinePreProcessor:
+    """Mengubah baris mentah menjadi representasi ternormalisasi tanpa merusak teks asli editor."""
 
-    _WS_RUN_RE = re.compile(r"[ \t]+")
+    _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
+    _ALL_WS_RE = re.compile(r"\s+")
 
     def __init__(self, config: FilterConfig | None = None) -> None:
         self.config = config or FilterConfig()
-        self._compiled_patterns: list[re.Pattern[str]] = []
-        self._compile_patterns()
+        self._compiled_rules: list[tuple[re.Pattern[str], str]] = []
+        self._compile_rules()
 
-    def _compile_patterns(self) -> None:
-        self._compiled_patterns.clear()
-        for raw in self.config.regex_patterns:
-            if not raw:
+    def _compile_rules(self) -> None:
+        self._compiled_rules.clear()
+        for rule in self.config.regex_rules:
+            if not rule.enabled or not rule.pattern:
                 continue
             try:
-                self._compiled_patterns.append(re.compile(raw))
+                compiled = re.compile(rule.pattern)
+                self._compiled_rules.append((compiled, rule.replacement))
             except re.error:
                 continue
 
-    @staticmethod
-    def detect_eol(text: str) -> str:
-        """Detect the dominant line ending in a text buffer ('CRLF' or 'LF')."""
-        crlf_count = text.count("\r\n")
-        lf_count = text.count("\n") - crlf_count
-        if crlf_count > 0 and crlf_count >= lf_count:
-            return "CRLF"
-        return "LF"
+    def update_config(self, config: FilterConfig) -> None:
+        """Memperbarui konfigurasi filter dan mengompilasi ulang pola Regex."""
+        self.config = config
+        self._compile_rules()
+
+    def has_active_filters(self) -> bool:
+        """Mengembalikan True jika ada opsi normalisasi aktif selain line-endings standar."""
+        return bool(
+            self.config.ignore_whitespace
+            or self.config.ignore_all_whitespace
+            or self.config.ignore_blank_lines
+            or self.config.ignore_case
+            or len(self._compiled_rules) > 0
+        )
 
     @staticmethod
     def split_lines(text: str) -> list[str]:
-        """Split text into raw lines without trailing newline characters."""
+        """Memecah teks menjadi daftar baris tanpa karakter newline di ujung."""
         if not text:
             return []
-        return text.splitlines()
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        return normalized.split("\n")
 
-    def normalize_line(self, raw_line: str, eol_marker: str = "LF") -> str:
-        """Transform a raw line according to active FilterConfig rules.
+    def normalize_line(self, line: str) -> str:
+        """Menerapkan seluruh filter aktif pada satu baris teks."""
+        result = line
+        if self.config.ignore_line_endings:
+            result = result.rstrip("\r\n")
 
-        The returned string is used strictly for diff matching; original text
-        is always preserved for display and merging.
-        """
-        result = raw_line
-
-        for pattern in self._compiled_patterns:
-            result = pattern.sub("", result)
-
-        if self.config.ignore_whitespace:
-            result = self._WS_RUN_RE.sub(" ", result).strip()
+        for pattern, replacement in self._compiled_rules:
+            result = pattern.sub(replacement, result)
 
         if self.config.ignore_case:
             result = result.lower()
 
-        if not self.config.ignore_eol:
-            result = f"{result}\x00{eol_marker}"
+        if self.config.ignore_all_whitespace:
+            result = self._ALL_WS_RE.sub("", result)
+        elif self.config.ignore_whitespace:
+            result = self._HORIZONTAL_WS_RE.sub(" ", result).strip()
+
+        if self.config.ignore_blank_lines and result.strip() == "":
+            return ""
 
         return result
 
-    def normalize_lines(self, lines: list[str], eol_marker: str = "LF") -> list[str]:
-        """Normalize a sequence of lines."""
-        return [self.normalize_line(line, eol_marker=eol_marker) for line in lines]
+    def normalize_lines(self, lines: list[str]) -> list[str]:
+        """Menerapkan normalisasi pada seluruh daftar baris."""
+        return [self.normalize_line(line) for line in lines]
