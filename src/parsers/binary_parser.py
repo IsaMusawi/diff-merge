@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from core.folder_sync import FolderScanner
+from src.core.folder_sync import FolderScanner
 
 
 @dataclass(slots=True)

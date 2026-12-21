@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from core.diff_engine import (
+from src.core.diff_engine import (
     DiffHunk,
     DiffOpType,
     InlineSpan,
@@ -17,7 +17,7 @@ from core.diff_engine import (
     ThreeWayDiffResult,
     TwoWayDiffResult,
 )
-from core.filters import LinePreProcessor
+from src.core.filters import LinePreProcessor
 
 
 class ReportExporter:

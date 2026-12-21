@@ -32,18 +32,18 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.diff_engine import ThreeWayDiffResult, TwoWayDiffResult
-from core.filters import FilterConfig, RegexFilterRule
-from core.folder_sync import FolderScanner
-from integrations.database import DatabaseManager
-from integrations.scm_integration import ScmClient, ScmType
-from integrations.win_explorer import WindowsExplorerIntegrator
-from parsers.document_parser import DocumentKind, DocumentParser, ParsedDocument
-from reports.report_exporter import ReportExporter
-from ui.diff_editor_view import DiffEditorView
-from ui.folder_compare_view import FolderCompareView
-from ui.media_compare_view import MediaCompareView
-from ui.ribbon_bar import RibbonBar
+from src.core.diff_engine import ThreeWayDiffResult, TwoWayDiffResult
+from src.core.filters import FilterConfig, RegexFilterRule
+from src.core.folder_sync import FolderScanner
+from src.integrations.database import DatabaseManager
+from src.integrations.scm_integration import ScmClient, ScmType
+from src.integrations.win_explorer import WindowsExplorerIntegrator
+from src.parsers.document_parser import DocumentKind, DocumentParser, ParsedDocument
+from src.reports.report_exporter import ReportExporter
+from src.ui.diff_editor_view import DiffEditorView
+from src.ui.folder_compare_view import FolderCompareView
+from src.ui.media_compare_view import MediaCompareView
+from src.ui.ribbon_bar import RibbonBar
 
 
 DARK_QSS = """

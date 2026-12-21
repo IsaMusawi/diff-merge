@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
-from core.filters import FilterConfig, LinePreProcessor
+from src.core.filters import FilterConfig, LinePreProcessor
 
 
 class FileCompareStatus(str, Enum):

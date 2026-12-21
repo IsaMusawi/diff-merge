@@ -23,8 +23,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from parsers.binary_parser import BinaryDiffEngine, BinaryDiffResult
-from parsers.image_parser import ImageDiffEngine, ImageDiffResult
+from src.parsers.binary_parser import BinaryDiffEngine, BinaryDiffResult
+from src.parsers.image_parser import ImageDiffEngine, ImageDiffResult
 
 
 class _WorkerSignals(QObject):

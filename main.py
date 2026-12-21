@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+SRC_DIR = Path(__file__).resolve().parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+    
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from integrations.database import DatabaseManager
-from integrations.win_explorer import WindowsExplorerIntegrator
-from ui.main_window import MainWindow
+from src.integrations.database import DatabaseManager
+from src.integrations.win_explorer import WindowsExplorerIntegrator
+from src.ui.main_window import MainWindow
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

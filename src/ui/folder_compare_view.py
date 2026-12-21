@@ -24,16 +24,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.filters import FilterConfig
-from core.folder_sync import (
+from src.core.filters import FilterConfig
+from src.core.folder_sync import (
     FileCompareStatus,
     FolderEntryNode,
     FolderScanner,
     OneWayFolderSynchronizer,
 )
-from parsers.document_parser import DocumentKind, DocumentParser, ParsedDocument
-from ui.diff_editor_view import DiffEditorView
-from ui.media_compare_view import MediaCompareView
+from src.parsers.document_parser import DocumentKind, DocumentParser, ParsedDocument
+from src.ui.diff_editor_view import DiffEditorView
+from src.ui.media_compare_view import MediaCompareView
 
 
 class _FolderWorkerSignals(QObject):

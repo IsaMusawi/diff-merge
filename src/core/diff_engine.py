@@ -8,8 +8,8 @@ from enum import Enum
 
 from diff_match_patch import diff_match_patch
 
-from core.filters import FilterConfig, LinePreProcessor
-from core.sync_links import SyncLinkManager
+from src.core.filters import FilterConfig, LinePreProcessor
+from src.core.sync_links import SyncLinkManager
 
 
 class DiffOpType(str, Enum):

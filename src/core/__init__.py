@@ -1,6 +1,6 @@
 """Paket logika inti perbandingan, filter, synchronization links, dan sinkronisasi folder."""
 
-from core.diff_engine import (
+from src.core.diff_engine import (
     DiffEngine,
     DiffHunk,
     DiffOpType,
@@ -10,14 +10,14 @@ from core.diff_engine import (
     ThreeWayHunk,
     TwoWayDiffResult,
 )
-from core.filters import FilterConfig, LinePreProcessor, RegexFilterRule
-from core.folder_sync import (
+from src.core.filters import FilterConfig, LinePreProcessor, RegexFilterRule
+from src.core.folder_sync import (
     FileCompareStatus,
     FolderEntryNode,
     FolderScanner,
     OneWayFolderSynchronizer,
 )
-from core.sync_links import SyncLink, SyncLinkManager
+from src.core.sync_links import SyncLink, SyncLinkManager
 
 __all__ = [
     "DiffEngine",

@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.diff_engine import (
+from src.core.diff_engine import (
     DiffEngine,
     DiffHunk,
     DiffOpType,
@@ -38,10 +38,10 @@ from core.diff_engine import (
     ThreeWayHunk,
     TwoWayDiffResult,
 )
-from core.filters import FilterConfig, LinePreProcessor
-from core.sync_links import SyncLink, SyncLinkManager
-from ui.linking_canvas import HunkVisualConnection, LinkingCanvas
-from ui.overview_strip import OverviewStrip
+from src.core.filters import FilterConfig, LinePreProcessor
+from src.core.sync_links import SyncLink, SyncLinkManager
+from src.ui.linking_canvas import HunkVisualConnection, LinkingCanvas
+from src.ui.overview_strip import OverviewStrip
 
 
 @dataclass(slots=True)

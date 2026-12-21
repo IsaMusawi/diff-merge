@@ -32,3 +32,5 @@ git config --global difftool.prompt false
 git config --global merge.tool pymerge
 git config --global mergetool.pymerge.cmd "python \"C:/Path/Ke/pymerge_studio/main.py\" --merge \"$LOCAL\" \"$BASE\" \"$REMOTE\" -o \"$MERGED\""
 git config --global mergetool.trustExitCode true
+
+python scripts\package_zip.py --compile --mingw64 --zip-name PyMergeStudio-win64-cp312.zip

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
-from core.folder_sync import FolderScanner
+from src.core.folder_sync import FolderScanner
 
 
 @dataclass(slots=True)

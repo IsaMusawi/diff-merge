@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from core.folder_sync import FolderScanner
+from src.core.folder_sync import FolderScanner
 
 
 class DocumentKind(str, Enum):
