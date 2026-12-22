@@ -632,11 +632,13 @@ class DiffEditorView(QWidget):
     def __init__(
         self,
         mode: str = "two_way",
-        read_only_right: bool = True,
+        read_only_left: bool = True,
+        read_only_right: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.mode = mode  # 'two_way' | 'three_way'
+        self._read_only_left = read_only_left
         self._read_only_right = read_only_right
         self._is_dark = True
 
@@ -667,7 +669,10 @@ class DiffEditorView(QWidget):
         header_row.setContentsMargins(6, 4, 22, 4)
         header_row.setSpacing(8)
 
-        self.lbl_left_header = QLabel("Left (Source)")
+        left_default = (
+            "Left (Source) [READ-ONLY]" if (self.mode == "two_way" and self._read_only_left) else "Left (Source)"
+        )
+        self.lbl_left_header = QLabel(left_default)
         self.lbl_left_header.setObjectName("PaneHeaderLabel")
         header_row.addWidget(self.lbl_left_header, 1)
 
@@ -676,7 +681,10 @@ class DiffEditorView(QWidget):
         self.lbl_center_header.setVisible(self.mode == "three_way")
         header_row.addWidget(self.lbl_center_header, 1)
 
-        self.lbl_right_header = QLabel("Right (Target)")
+        right_default = (
+            "Right (Target) [READ-ONLY]" if (self.mode == "two_way" and self._read_only_right) else "Right (Target)"
+        )
+        self.lbl_right_header = QLabel(right_default)
         self.lbl_right_header.setObjectName("PaneHeaderLabel")
         header_row.addWidget(self.lbl_right_header, 1)
 
@@ -687,6 +695,7 @@ class DiffEditorView(QWidget):
         body_row.setSpacing(0)
 
         self.left_editor = CodeDiffPane("left", self)
+        self.left_editor.setReadOnly(self._read_only_left if self.mode == "two_way" else False)
         self.left_editor.debouncedTextChanged.connect(self.recompute_diff)
         self.left_editor.viewportGeometryChanged.connect(self._update_visual_links)
         self.left_editor.foldToggled.connect(self.toggle_hunk_fold)
@@ -709,7 +718,7 @@ class DiffEditorView(QWidget):
         body_row.addWidget(self.canvas_secondary)
 
         self.right_editor = CodeDiffPane("right", self)
-        self.right_editor.setReadOnly(self._read_only_right)
+        self.right_editor.setReadOnly(self._read_only_right if self.mode == "two_way" else False)
         self.right_editor.debouncedTextChanged.connect(self.recompute_diff)
         self.right_editor.viewportGeometryChanged.connect(self._update_visual_links)
         self.right_editor.foldToggled.connect(self.toggle_hunk_fold)
@@ -782,6 +791,7 @@ class DiffEditorView(QWidget):
         right_label: str = "Right",
         left_path: str | None = None,
         right_path: str | None = None,
+        read_only_left: bool | None = None,
         read_only_right: bool | None = None,
     ) -> None:
         """Memuat konten perbandingan Two-Way ke dalam editor dengan baris sejajar."""
@@ -792,17 +802,26 @@ class DiffEditorView(QWidget):
         self._collapsed_hunks.clear()
         self._current_change_idx = -1
 
+        if read_only_left is not None:
+            self._read_only_left = read_only_left
         if read_only_right is not None:
             self._read_only_right = read_only_right
+
+        self.left_editor.setReadOnly(self._read_only_left)
         self.right_editor.setReadOnly(self._read_only_right)
 
         self.lbl_center_header.setVisible(False)
         self.center_editor.setVisible(False)
         self.canvas_secondary.setVisible(False)
 
-        self.lbl_left_header.setText(left_label)
-        ro_suffix = " [READ-ONLY]" if self._read_only_right else ""
-        self.lbl_right_header.setText(f"{right_label}{ro_suffix}")
+        ro_left_suffix = (
+            " [READ-ONLY]" if self._read_only_left and "[READ-ONLY]" not in left_label.upper() else ""
+        )
+        ro_right_suffix = (
+            " [READ-ONLY]" if self._read_only_right and "[READ-ONLY]" not in right_label.upper() else ""
+        )
+        self.lbl_left_header.setText(f"{left_label}{ro_left_suffix}")
+        self.lbl_right_header.setText(f"{right_label}{ro_right_suffix}")
 
         self.left_editor.set_plain_text_silent(left_text)
         self.right_editor.set_plain_text_silent(right_text)
@@ -827,6 +846,10 @@ class DiffEditorView(QWidget):
         self.right_path = right_path
         self._collapsed_hunks.clear()
         self._current_change_idx = -1
+
+        self.left_editor.setReadOnly(False)
+        self.center_editor.setReadOnly(False)
+        self.right_editor.setReadOnly(False)
 
         self.lbl_center_header.setVisible(True)
         self.center_editor.setVisible(True)
@@ -1156,7 +1179,7 @@ class DiffEditorView(QWidget):
                         right_bottom_y=r_bot,
                         left_is_void=l_void,
                         right_is_void=r_void,
-                        can_copy_left_to_right=not self._read_only_right,
+                        can_copy_left_to_right=not self.right_editor.isReadOnly(),
                         can_copy_right_to_left=not self.left_editor.isReadOnly(),
                     )
                 )
@@ -1252,7 +1275,11 @@ class DiffEditorView(QWidget):
         if target_hunk is None or target_hunk.op == DiffOpType.EQUAL:
             return False
 
-        if direction == "left_to_right" and self._read_only_right:
+        if direction == "right_to_left" and (self._read_only_left or self.left_editor.isReadOnly()):
+            self.statusMessageChanged.emit("Panel Source bersifat Read-Only dan tidak dapat dimodifikasi.")
+            return False
+
+        if direction == "left_to_right" and (self._read_only_right or self.right_editor.isReadOnly()):
             self.statusMessageChanged.emit("Panel Target bersifat Read-Only dan tidak dapat dimodifikasi.")
             return False
 
@@ -1465,6 +1492,8 @@ class DiffEditorView(QWidget):
         from pathlib import Path
 
         if which == "left":
+            if self.mode == "two_way" and (self._read_only_left or self.left_editor.isReadOnly()):
+                raise PermissionError("Panel Source bersifat Read-Only dan tidak dapat dimodifikasi.")
             if not self.left_path or "::" in self.left_path:
                 raise ValueError("Path simpan panel kiri tidak tersedia atau berasal dari arsip read-only.")
             Path(self.left_path).write_text(self.left_editor.get_real_text(), encoding="utf-8")
@@ -1475,8 +1504,8 @@ class DiffEditorView(QWidget):
             Path(self.center_path).write_text(self.center_editor.get_real_text(), encoding="utf-8")
             return self.center_path
         if which == "right":
-            if self._read_only_right:
-                raise PermissionError("Panel Target bersifat Read-Only.")
+            if self.mode == "two_way" and (self._read_only_right or self.right_editor.isReadOnly()):
+                raise PermissionError("Panel Target bersifat Read-Only dan tidak dapat dimodifikasi.")
             if not self.right_path or "::" in self.right_path:
                 raise ValueError("Path simpan panel kanan tidak tersedia atau berasal dari arsip read-only.")
             Path(self.right_path).write_text(self.right_editor.get_real_text(), encoding="utf-8")

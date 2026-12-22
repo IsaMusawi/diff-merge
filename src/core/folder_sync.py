@@ -21,8 +21,8 @@ class FileCompareStatus(str, Enum):
 
     UNCHANGED = "unchanged"
     CHANGED = "changed"
-    INSERTED = "inserted"  # Hanya ada di panel Target (kanan)
-    REMOVED = "removed"    # Hanya ada di panel Source (kiri)
+    INSERTED = "inserted"  # Hanya ada di panel Target (kanan, modifiable)
+    REMOVED = "removed"    # Hanya ada di panel Source (kiri, read-only)
     FOLDER = "folder"
 
 
@@ -236,7 +236,7 @@ class FolderScanner:
         ignore_patterns: list[str] | None = None,
         progress_callback: Callable[[int, str], None] | None = None,
     ) -> FolderEntryNode:
-        """Memindai Source (kiri) vs Target (kanan) dan membangun pohon FolderEntryNode."""
+        """Memindai Source (kiri, read-only) vs Target (kanan, modifiable) dan membangun pohon FolderEntryNode."""
         patterns = list(self.DEFAULT_IGNORE_PATTERNS)
         if ignore_patterns:
             patterns.extend(ignore_patterns)
@@ -338,86 +338,89 @@ class FolderScanner:
 
 
 class OneWayFolderSynchronizer:
-    """Sinkronisasi satu arah ketat: HANYA panel Source yang boleh dimodifikasi; Target READ-ONLY."""
+    """Sinkronisasi satu arah ketat: HANYA panel Target yang boleh dimodifikasi; Source READ-ONLY."""
 
     def __init__(self, source_root: str | Path, target_root: str | Path) -> None:
         self.source_root = Path(source_root).resolve()
         self.target_root = Path(target_root).resolve()
 
-        if FolderScanner.is_archive_path(self.source_root):
+        if FolderScanner.is_archive_path(self.target_root):
             raise PermissionError(
-                f"Panel Source berupa arsip read-only ({self.source_root.name}) dan tidak dapat dimodifikasi."
+                f"Panel Target berupa arsip read-only ({self.target_root.name}) dan tidak dapat dimodifikasi."
             )
-        if not self.source_root.is_dir():
-            raise NotADirectoryError(f"Direktori Source tidak valid: {self.source_root}")
+        if not self.target_root.is_dir():
+            raise NotADirectoryError(f"Direktori Target tidak valid: {self.target_root}")
 
-    def _resolve_safe_source_destination(self, relative_path: str) -> Path:
-        """Memastikan seluruh operasi tulis/hapus mutlak berada di dalam self.source_root."""
+    def _resolve_safe_target_destination(self, relative_path: str) -> Path:
+        """Memastikan seluruh operasi tulis/hapus mutlak berada di dalam self.target_root."""
         clean_rel = relative_path.strip("/\\")
         if not clean_rel:
-            raise PermissionError("Dilarang menimpa atau menghapus direktori akar Source.")
+            raise PermissionError("Dilarang menimpa atau menghapus direktori akar Target.")
 
-        candidate = (self.source_root / clean_rel).resolve()
+        candidate = (self.target_root / clean_rel).resolve()
         try:
-            candidate.relative_to(self.source_root)
+            candidate.relative_to(self.target_root)
         except ValueError as exc:
             raise PermissionError(
-                f"Pelanggaran batas keamanan: path '{candidate}' berada di luar Source '{self.source_root}'."
+                f"Pelanggaran batas keamanan: path '{candidate}' berada di luar Target '{self.target_root}'."
             ) from exc
 
-        # Jaminan eksplisit bahwa target_root tidak pernah disentuh
-        if candidate == self.target_root or self.target_root in candidate.parents:
-            raise PermissionError("Panel Target bersifat strictly READ-ONLY dan tidak boleh dimodifikasi.")
+        # Jaminan eksplisit bahwa source_root tidak pernah disentuh
+        if candidate == self.source_root or self.source_root in candidate.parents:
+            raise PermissionError("Panel Source bersifat strictly READ-ONLY dan tidak boleh dimodifikasi.")
 
         return candidate
 
-    def sync_item_to_source(self, node: FolderEntryNode, delete_extra_in_source: bool = False) -> str:
-        """Menyelaraskan satu simpul berkas/folder ke dalam Source (Target tetap tidak disentuh)."""
+    def sync_item_to_target(self, node: FolderEntryNode, delete_extra_in_target: bool = False) -> str:
+        """Menyelaraskan satu simpul berkas/folder ke dalam Target (Source tetap tidak disentuh)."""
         if node.is_dir:
-            dest_dir = self._resolve_safe_source_destination(node.relative_path)
-            if node.status == FileCompareStatus.REMOVED and delete_extra_in_source and dest_dir.exists():
+            dest_dir = self._resolve_safe_target_destination(node.relative_path)
+            is_target_only_dir = node.status == FileCompareStatus.INSERTED or (
+                node.source_full_path is None and node.target_full_path is not None
+            )
+            if is_target_only_dir and delete_extra_in_target and dest_dir.exists():
                 shutil.rmtree(dest_dir)
-                return f"[DELETED DIR IN SOURCE] {node.relative_path}"
-            if not dest_dir.exists() and node.target_full_path is not None:
+                return f"[DELETED DIR IN TARGET] {node.relative_path}"
+            if not dest_dir.exists() and node.source_full_path is not None:
                 dest_dir.mkdir(parents=True, exist_ok=True)
-                return f"[CREATED DIR IN SOURCE] {node.relative_path}"
+                return f"[CREATED DIR IN TARGET] {node.relative_path}"
             return f"[SKIPPED DIR] {node.relative_path}"
 
-        dest_file = self._resolve_safe_source_destination(node.relative_path)
+        dest_file = self._resolve_safe_target_destination(node.relative_path)
 
-        if node.status in (FileCompareStatus.INSERTED, FileCompareStatus.CHANGED):
-            if node.target_full_path is None:
-                raise FileNotFoundError(f"Sumber baca dari Target tidak tersedia untuk: {node.relative_path}")
+        if node.status in (FileCompareStatus.REMOVED, FileCompareStatus.CHANGED):
+            if node.source_full_path is None:
+                raise FileNotFoundError(f"Sumber baca dari Source tidak tersedia untuk: {node.relative_path}")
             dest_file.parent.mkdir(parents=True, exist_ok=True)
-            raw_bytes = FolderScanner.read_virtual_bytes(node.target_full_path)
+            raw_bytes = FolderScanner.read_virtual_bytes(node.source_full_path)
             dest_file.write_bytes(raw_bytes)
-            action = "COPIED NEW" if node.status == FileCompareStatus.INSERTED else "UPDATED"
-            return f"[{action} -> SOURCE] {node.relative_path}"
+            action = "COPIED NEW" if node.status == FileCompareStatus.REMOVED else "UPDATED"
+            return f"[{action} -> TARGET] {node.relative_path}"
 
-        if node.status == FileCompareStatus.REMOVED and delete_extra_in_source:
+        if node.status == FileCompareStatus.INSERTED and delete_extra_in_target:
             if dest_file.exists():
                 dest_file.unlink()
-                return f"[DELETED EXTRA IN SOURCE] {node.relative_path}"
+                return f"[DELETED EXTRA IN TARGET] {node.relative_path}"
 
         return f"[UNCHANGED / SKIPPED] {node.relative_path}"
 
     def synchronize_tree(
         self,
         root_node: FolderEntryNode,
-        delete_extra_in_source: bool = False,
+        delete_extra_in_target: bool = False,
     ) -> list[str]:
-        """Menjalankan sinkronisasi satu arah dari Target (read-only) ke Source untuk seluruh pohon."""
+        """Menjalankan sinkronisasi satu arah dari Source (read-only) ke Target untuk seluruh pohon."""
         logs: list[str] = []
 
         def _walk(node: FolderEntryNode) -> None:
             if node.relative_path:
                 if not node.is_dir:
-                    if node.status in (FileCompareStatus.INSERTED, FileCompareStatus.CHANGED) or (
-                        node.status == FileCompareStatus.REMOVED and delete_extra_in_source
+                    if node.status in (FileCompareStatus.REMOVED, FileCompareStatus.CHANGED) or (
+                        node.status == FileCompareStatus.INSERTED and delete_extra_in_target
                     ):
-                        logs.append(self.sync_item_to_source(node, delete_extra_in_source=delete_extra_in_source))
-                elif node.target_full_path is not None and node.source_full_path is None:
-                    logs.append(self.sync_item_to_source(node, delete_extra_in_source=delete_extra_in_source))
+                        logs.append(self.sync_item_to_target(node, delete_extra_in_target=delete_extra_in_target))
+                elif node.source_full_path is not None and node.target_full_path is None:
+                    logs.append(self.sync_item_to_target(node, delete_extra_in_target=delete_extra_in_target))
 
             for child in node.children:
                 _walk(child)
@@ -425,14 +428,14 @@ class OneWayFolderSynchronizer:
             if (
                 node.relative_path
                 and node.is_dir
-                and delete_extra_in_source
-                and node.target_full_path is None
-                and node.source_full_path is not None
+                and delete_extra_in_target
+                and node.source_full_path is None
+                and node.target_full_path is not None
             ):
-                dest_dir = self._resolve_safe_source_destination(node.relative_path)
+                dest_dir = self._resolve_safe_target_destination(node.relative_path)
                 if dest_dir.exists():
                     shutil.rmtree(dest_dir)
-                    logs.append(f"[DELETED EXTRA DIR IN SOURCE] {node.relative_path}")
+                    logs.append(f"[DELETED EXTRA DIR IN TARGET] {node.relative_path}")
 
         _walk(root_node)
         return logs

@@ -1,12 +1,8 @@
-"""Tampilan hierarki folder & arsip virtual dengan split-view file comparison dan sync satu arah ketat."""
+"""Tampilan hierarki folder & arsip virtual dengan split-view file comparison dan sync satu arah ketat (Source Read-Only → Target)."""
 
 from __future__ import annotations
 
 import datetime
-import os
-import shutil
-import stat
-import sys
 from pathlib import Path
 from typing import Callable
 
@@ -64,7 +60,7 @@ class _FolderTask(QRunnable):
 
 
 class FolderCompareView(QWidget):
-    """Tampilan pohon perbandingan folder dengan mode split-view & sinkronisasi Source-only ketat."""
+    """Tampilan pohon perbandingan folder dengan mode split-view & sinkronisasi Target-only ketat."""
 
     statusMessageChanged = pyqtSignal(str)
     openFileTabRequested = pyqtSignal(str, str)  # (left_ref, right_ref)
@@ -80,9 +76,9 @@ class FolderCompareView(QWidget):
 
         self.source_root: str | None = None
         self.target_root: str | None = None
-        self._target_display_label: str | None = None
+        self._source_display_label: str | None = None
         self._temp_git_dir: Path | None = None
-        self._pending_src_ro_tag: str = " [SOURCE - MODIFIABLE]"
+        self._pending_dst_ro_tag: str = " [TARGET - MODIFIABLE]"
         self._root_node: FolderEntryNode | None = None
         self._node_by_item_id: dict[int, FolderEntryNode] = {}
         self._split_enabled: bool = True
@@ -94,12 +90,12 @@ class FolderCompareView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Baris informasi jalur Source (Editable) vs Target (Strictly Read-Only)
+        # Baris informasi jalur Source (Strictly Read-Only) vs Target (Editable)
         bar = QHBoxLayout()
         bar.setContentsMargins(8, 6, 8, 6)
         bar.setSpacing(10)
 
-        self.lbl_paths = QLabel("Source: -  |  Target [READ-ONLY]: -")
+        self.lbl_paths = QLabel("Source [READ-ONLY]: -  |  Target: -")
         self.lbl_paths.setObjectName("PaneHeaderLabel")
         bar.addWidget(self.lbl_paths, 1)
 
@@ -117,7 +113,7 @@ class FolderCompareView(QWidget):
         self.cmb_status_filter.currentIndexChanged.connect(self._rebuild_tree_display)
         bar.addWidget(self.cmb_status_filter)
 
-        # --- TAMBAHAN: Tombol Expand / Collapse All ---
+        # Tombol Expand / Collapse All
         self.btn_expand_all = QPushButton("Expand All", self)
         self.btn_expand_all.setToolTip("Buka semua folder di pohon direktori")
         self.btn_expand_all.clicked.connect(lambda: self.tree.expandAll())
@@ -127,16 +123,15 @@ class FolderCompareView(QWidget):
         self.btn_collapse_all.setToolTip("Tutup semua folder di pohon direktori")
         self.btn_collapse_all.clicked.connect(lambda: self.tree.collapseAll())
         bar.addWidget(self.btn_collapse_all)
-        # ----------------------------------------------
 
-        self.chk_delete_extra_src = QCheckBox("Hapus file ekstra di Source saat Sync", self)
-        self.chk_delete_extra_src.setToolTip(
-            "Jika dicentang, file yang hanya ada di Source (Removed) akan dihapus agar Source identik dengan Target. "
-            "Panel Target tetap 100% READ-ONLY."
+        self.chk_delete_extra_dst = QCheckBox("Hapus file ekstra di Target saat Sync", self)
+        self.chk_delete_extra_dst.setToolTip(
+            "Jika dicentang, file yang hanya ada di Target (Inserted) akan dihapus agar Target identik dengan Source. "
+            "Panel Source tetap 100% READ-ONLY."
         )
-        bar.addWidget(self.chk_delete_extra_src)
+        bar.addWidget(self.chk_delete_extra_dst)
 
-        self.btn_sync_now = QPushButton("Sync Target → Source", self)
+        self.btn_sync_now = QPushButton("Sync Source → Target", self)
         self.btn_sync_now.setObjectName("PrimaryActionButton")
         self.btn_sync_now.clicked.connect(self.execute_one_way_sync)
         bar.addWidget(self.btn_sync_now)
@@ -173,7 +168,7 @@ class FolderCompareView(QWidget):
         self.tree.itemDoubleClicked.connect(self._on_tree_double_clicked)
         self.splitter.addWidget(self.tree)
 
-        # Panel bawah: Embedded Two-Way File Comparison (Target strictly read-only)
+        # Panel bawah: Embedded Two-Way File Comparison (Source strictly read-only)
         self.bottom_container = QWidget(self)
         bottom_layout = QVBoxLayout(self.bottom_container)
         bottom_layout.setContentsMargins(0, 0, 0, 0)
@@ -186,7 +181,12 @@ class FolderCompareView(QWidget):
         self.embedded_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.embedded_stack.addWidget(self.embedded_placeholder)
 
-        self.embedded_diff_editor = DiffEditorView(mode="two_way", read_only_right=True, parent=self)
+        self.embedded_diff_editor = DiffEditorView(
+            mode="two_way",
+            read_only_left=True,
+            read_only_right=False,
+            parent=self,
+        )
         self.embedded_diff_editor.statusMessageChanged.connect(self.statusMessageChanged.emit)
         self.embedded_stack.addWidget(self.embedded_diff_editor)
 
@@ -224,82 +224,78 @@ class FolderCompareView(QWidget):
         if target.name.startswith(("g_", "pymerge_git_")):
             self._scm_client.cleanup_temp_dir(target)
 
-    @staticmethod
-    def _is_url_or_git(path_str: str) -> bool:
-        """Mendeteksi apakah path merupakan URL remote (HTTP/HTTPS/SSH/Git)."""
-        lower = path_str.strip().lower()
-        return lower.startswith(("http://", "https://", "ssh://", "git://", "git@")) or lower.endswith(".git")
-
     def load_folders(
         self,
         source_root: str,
         target_root: str,
-        target_branch: str | None = None,
+        source_branch: str | None = None,
     ) -> None:
-        """Memulai pemindaian pohon direktori, arsip virtual, atau URL Git secara asinkron."""
+        """Memulai pemindaian pohon direktori, arsip virtual, atau URL Git (khusus Source) secara asinkron."""
         self.cleanup_temp_git()
-        self._target_display_label = None
+        self._source_display_label = None
 
         src_clean = source_root.strip()
         dst_clean = target_root.strip()
         is_src_url = ScmClient.is_git_url(src_clean)
         is_dst_url = ScmClient.is_git_url(dst_clean)
 
-        if is_src_url:
+        if is_dst_url:
             self.source_root = src_clean
             self.target_root = dst_clean
             self.btn_sync_now.setEnabled(False)
-            self.chk_delete_extra_src.setEnabled(False)
-            msg = "Source harus berupa folder lokal atau arsip (.zip/.tar), bukan URL Git remote."
-            self.lbl_paths.setText(f"Source [TIDAK VALID]: {src_clean}")
+            self.chk_delete_extra_dst.setEnabled(False)
+            msg = "Target harus berupa folder lokal atau arsip (.zip/.tar), bukan URL Git remote. Gunakan Source untuk URL Git."
+            self.lbl_paths.setText(f"Target [TIDAK VALID]: {dst_clean}")
             self.statusMessageChanged.emit(msg)
-            QMessageBox.warning(self, "Source Tidak Valid", msg)
+            QMessageBox.warning(self, "Target Tidak Valid", msg)
             return
 
-        self.source_root = str(Path(src_clean).resolve())
-        src_is_archive = FolderScanner.is_archive_path(self.source_root)
-        src_ro_tag = " [ARCHIVE READ-ONLY]" if src_is_archive else " [SOURCE - MODIFIABLE]"
-        self._pending_src_ro_tag = src_ro_tag
+        self.target_root = str(Path(dst_clean).resolve())
+        dst_is_archive = FolderScanner.is_archive_path(self.target_root)
+        dst_ro_tag = " [ARCHIVE READ-ONLY]" if dst_is_archive else " [TARGET - MODIFIABLE]"
+        self._pending_dst_ro_tag = dst_ro_tag
 
-        # Disable tombol Sync & checkbox jika Source read-only atau Target adalah URL Git
-        can_sync = (not src_is_archive) and (not is_dst_url)
+        # Disable tombol Sync & checkbox jika Target read-only (arsip) atau Source adalah URL Git
+        can_sync = (not dst_is_archive) and (not is_src_url)
         self.btn_sync_now.setEnabled(can_sync)
-        self.chk_delete_extra_src.setEnabled(can_sync)
+        self.chk_delete_extra_dst.setEnabled(can_sync)
 
-        if is_dst_url:
-            reason = "Sinkronisasi dinonaktifkan karena Target berupa URL / repositori Git (Read-Only)."
+        if is_src_url:
+            reason = "Sinkronisasi dinonaktifkan karena Source berupa URL / repositori Git (Read-Only)."
             self.btn_sync_now.setToolTip(reason)
-            self.chk_delete_extra_src.setToolTip(reason)
-        elif src_is_archive:
-            reason = "Sinkronisasi dinonaktifkan karena Source bersifat Read-Only."
+            self.chk_delete_extra_dst.setToolTip(reason)
+        elif dst_is_archive:
+            reason = "Sinkronisasi dinonaktifkan karena Target bersifat Read-Only (arsip .zip/.tar)."
             self.btn_sync_now.setToolTip(reason)
-            self.chk_delete_extra_src.setToolTip(reason)
+            self.chk_delete_extra_dst.setToolTip(reason)
         else:
-            self.btn_sync_now.setToolTip("Sinkronkan perubahan dari Target ke Source.")
-            self.chk_delete_extra_src.setToolTip(
-                "Jika dicentang, file yang hanya ada di Source (Removed) akan dihapus agar Source identik dengan Target."
+            self.btn_sync_now.setToolTip("Sinkronkan perubahan dari Source ke Target.")
+            self.chk_delete_extra_dst.setToolTip(
+                "Jika dicentang, file yang hanya ada di Target (Inserted) akan dihapus agar Target identik dengan Source."
             )
 
-        if is_dst_url:
-            self.target_root = dst_clean
-            branch_note = f" (branch: {target_branch})" if target_branch else ""
+        if is_src_url:
+            self.source_root = src_clean
+            branch_note = f" (branch: {source_branch})" if source_branch else ""
             self.lbl_paths.setText(
-                f"Source{src_ro_tag}: {self.source_root}   |   Target [CLONING GIT...]: {dst_clean}{branch_note}"
+                f"Source [CLONING GIT...]: {src_clean}{branch_note}   |   Target{dst_ro_tag}: {self.target_root}"
             )
             self.statusMessageChanged.emit(
                 f"Meng-clone repositori Git{branch_note} ke folder sementara read-only..."
             )
             task = _FolderTask(
-                lambda _: self._scm_client.clone_remote_to_temp(dst_clean, branch=target_branch)
+                lambda _: self._scm_client.clone_remote_to_temp(src_clean, branch=source_branch)
             )
             task.signals.finished.connect(self._on_git_clone_finished)
             task.signals.failed.connect(self._on_git_clone_failed)
             self._thread_pool.start(task)
             return
 
-        self.target_root = str(Path(dst_clean).resolve())
+        self.source_root = str(Path(src_clean).resolve())
+        src_is_archive = FolderScanner.is_archive_path(self.source_root)
+        src_ro_tag = " [ARCHIVE READ-ONLY]" if src_is_archive else " [STRICT READ-ONLY]"
         self.lbl_paths.setText(
-            f"Source{src_ro_tag}: {self.source_root}   |   Target [STRICT READ-ONLY]: {self.target_root}"
+            f"Source{src_ro_tag}: {self.source_root}   |   Target{dst_ro_tag}: {self.target_root}"
         )
         self.rescan()
 
@@ -308,42 +304,42 @@ class FolderCompareView(QWidget):
             self._on_git_clone_failed("Hasil clone Git tidak valid.")
             return
 
-        resolved_target, spec = res
-        if not isinstance(resolved_target, Path) or not isinstance(spec, GitTargetSpec):
+        resolved_source, spec = res
+        if not isinstance(resolved_source, Path) or not isinstance(spec, GitTargetSpec):
             self._on_git_clone_failed("Format hasil clone Git tidak sesuai.")
             return
 
-        # Simpan root temp_dir (jika subpath ada, naik ke folder pymerge_git_*)
-        temp_root = resolved_target
+        # Simpan root temp_dir (jika subpath ada, naik ke folder g_* / pymerge_git_*)
+        temp_root = resolved_source
         if spec.subpath:
             parts_count = len(Path(spec.subpath).parts)
             for _ in range(parts_count):
                 temp_root = temp_root.parent
         self._temp_git_dir = temp_root
 
-        if not resolved_target.exists() or not resolved_target.is_dir():
+        if not resolved_source.exists() or not resolved_source.is_dir():
             self.cleanup_temp_git()
             self._on_git_clone_failed(
-                f"Subpath hasil clone bukan direktori yang valid: {resolved_target}"
+                f"Subpath hasil clone bukan direktori yang valid: {resolved_source}"
             )
             return
 
-        self.target_root = str(resolved_target.resolve())
+        self.source_root = str(resolved_source.resolve())
         branch_tag = f" @{spec.branch}" if spec.branch else ""
         sub_tag = f" /{spec.subpath}" if spec.subpath else ""
-        self._target_display_label = f"{spec.repo_url}{branch_tag}{sub_tag}"
+        self._source_display_label = f"{spec.repo_url}{branch_tag}{sub_tag}"
 
         self.lbl_paths.setText(
-            f"Source{self._pending_src_ro_tag}: {self.source_root}   |   "
-            f"Target [GIT READ-ONLY]: {self._target_display_label}"
+            f"Source [GIT READ-ONLY]: {self._source_display_label}   |   "
+            f"Target{self._pending_dst_ro_tag}: {self.target_root}"
         )
         self.statusMessageChanged.emit(
-            f"Clone selesai ({self._target_display_label}). Memulai pemindaian..."
+            f"Clone selesai ({self._source_display_label}). Memulai pemindaian..."
         )
         self.rescan()
 
     def _on_git_clone_failed(self, err: str) -> None:
-        self.lbl_paths.setText(f"Source: {self.source_root}   |   Target [GIT CLONE GAGAL]")
+        self.lbl_paths.setText(f"Source [GIT CLONE GAGAL]   |   Target: {self.target_root}")
         self.statusMessageChanged.emit(f"Gagal clone repositori Git: {err}")
         QMessageBox.critical(self, "Gagal Clone Git Remote", f"Tidak dapat mengambil repositori:\n\n{err}")
 
@@ -527,7 +523,7 @@ class FolderCompareView(QWidget):
     def _load_node_into_split_preview(self, node: FolderEntryNode) -> None:
         src_ref = node.source_full_path
         dst_ref = node.target_full_path
-        sample_ref = dst_ref or src_ref
+        sample_ref = src_ref or dst_ref
         if not sample_ref:
             return
 
@@ -537,8 +533,8 @@ class FolderCompareView(QWidget):
             self.embedded_media_view.load_images(
                 src_ref,
                 dst_ref,
-                left_label=f"Source: {node.relative_path}",
-                right_label=f"Target [READ-ONLY]: {node.relative_path}",
+                left_label=f"Source [READ-ONLY]: {node.relative_path}",
+                right_label=f"Target: {node.relative_path}",
             )
             return
 
@@ -570,6 +566,10 @@ class FolderCompareView(QWidget):
         left_text = p_src.text if p_src is not None else ""
         right_text = p_dst.text if p_dst is not None else ""
 
+        target_is_ro = bool(self.target_root and FolderScanner.is_archive_path(self.target_root)) or bool(
+            node.target_full_path and "::" in node.target_full_path
+        )
+
         self.embedded_stack.setCurrentWidget(self.embedded_diff_editor)
         self.embedded_diff_editor.load_two_way(
             left_text=left_text,
@@ -578,26 +578,42 @@ class FolderCompareView(QWidget):
             right_label=f"Target: {node.relative_path}",
             left_path=node.source_full_path,
             right_path=node.target_full_path,
-            read_only_right=True,
+            read_only_left=True,
+            read_only_right=target_is_ro,
         )
 
     def execute_one_way_sync(self) -> None:
-        """Menjalankan sinkronisasi satu arah ketat: HANYA panel Source yang dimodifikasi; Target READ-ONLY."""
-        if not self.source_root or not self.target_root or self._root_node is None:
+        """Menjalankan sinkronisasi satu arah ketat: HANYA panel Target yang dimodifikasi; Source READ-ONLY."""
+        if not self.btn_sync_now.isEnabled():
+            msg = self.btn_sync_now.toolTip() or "Sinkronisasi dinonaktifkan untuk sesi ini."
+            self.statusMessageChanged.emit(msg)
+            QMessageBox.information(self, "Sinkronisasi Dinonaktifkan", msg)
             return
 
-        delete_extra = self.chk_delete_extra_src.isChecked()
-        target_label = self._target_display_label or self.target_root
+        if not self.source_root or not self.target_root or self._root_node is None:
+            return
+        if ScmClient.is_git_url(self.source_root) or ScmClient.is_git_url(self.target_root):
+            return
+        if FolderScanner.is_archive_path(self.target_root):
+            QMessageBox.warning(
+                self,
+                "Target Read-Only",
+                "Panel Target berupa arsip (.zip/.tar) dan tidak dapat dimodifikasi.",
+            )
+            return
+
+        delete_extra = self.chk_delete_extra_dst.isChecked()
+        source_label = self._source_display_label or self.source_root
         msg = (
-            f"Sinkronisasi Satu Arah (Target → Source):\n\n"
-            f"• Source (Akan Dimodifikasi): {self.source_root}\n"
-            f"• Target (STRICTLY READ-ONLY): {target_label}\n"
-            f"• Hapus file ekstra di Source: {'YA' if delete_extra else 'TIDAK'}\n\n"
-            f"Panel Target tidak akan pernah diubah. Lanjutkan sinkronisasi ke Source?"
+            f"Sinkronisasi Satu Arah (Source → Target):\n\n"
+            f"• Source (STRICTLY READ-ONLY): {source_label}\n"
+            f"• Target (Akan Dimodifikasi): {self.target_root}\n"
+            f"• Hapus file ekstra di Target: {'YA' if delete_extra else 'TIDAK'}\n\n"
+            f"Panel Source tidak akan pernah diubah. Lanjutkan sinkronisasi ke Target?"
         )
         reply = QMessageBox.question(
             self,
-            "Konfirmasi Sinkronisasi Satu Arah ke Source",
+            "Konfirmasi Sinkronisasi Satu Arah ke Target",
             msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -611,9 +627,9 @@ class FolderCompareView(QWidget):
 
         def _do_sync(_: _FolderWorkerSignals) -> list[str]:
             syncer = OneWayFolderSynchronizer(src, dst)
-            return syncer.synchronize_tree(root_node, delete_extra_in_source=delete_extra)
+            return syncer.synchronize_tree(root_node, delete_extra_in_target=delete_extra)
 
-        self.statusMessageChanged.emit("Menjalankan sinkronisasi satu arah ke panel Source...")
+        self.statusMessageChanged.emit("Menjalankan sinkronisasi satu arah ke panel Target...")
         task = _FolderTask(_do_sync)
         task.signals.finished.connect(self._on_sync_completed)
         task.signals.failed.connect(
@@ -626,8 +642,8 @@ class FolderCompareView(QWidget):
         QMessageBox.information(
             self,
             "Sinkronisasi Selesai",
-            f"Berhasil menyinkronkan {len(logs)} operasi ke panel Source.\n"
-            f"Panel Target tetap tidak tersentuh (Read-Only).",
+            f"Berhasil menyinkronkan {len(logs)} operasi ke panel Target.\n"
+            f"Panel Source tetap tidak tersentuh (Read-Only).",
         )
         self.rescan()
 

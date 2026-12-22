@@ -540,8 +540,9 @@ class ScmCompareDialog(QDialog):
         if path:
             self.edt_file.setText(path)
 
+
 class FolderTargetDialog(QDialog):
-    """Dialog pemilihan Source lokal dan Target (Folder Lokal atau URL Git/GitHub)."""
+    """Dialog pemilihan Source (Folder Lokal / Arsip / URL Git - Read-Only) dan Target lokal (Editable)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -551,29 +552,29 @@ class FolderTargetDialog(QDialog):
         layout = QVBoxLayout(self)
         form = QFormLayout()
 
-        # Source (Lokal)
+        # Source (Folder Lokal / Arsip / URL Git - Strictly Read-Only)
         src_row = QHBoxLayout()
         self.edt_source = QLineEdit(self)
+        self.edt_source.setPlaceholderText("Path folder lokal ATAU https://github.com/org/repo/tree/main")
         btn_src = QPushButton("Browse...", self)
         btn_src.clicked.connect(self._browse_source)
         src_row.addWidget(self.edt_source, 1)
         src_row.addWidget(btn_src)
-        form.addRow("Source (Lokal - Editable):", src_row)
+        form.addRow("Source (Read-Only / Git URL):", src_row)
 
-        # Target (Folder Lokal / Arsip / URL Git)
+        # Branch opsional (otomatis terdeteksi dari URL Git Source jika kosong)
+        self.edt_branch = QLineEdit(self)
+        self.edt_branch.setPlaceholderText("Opsional (otomatis dideteksi dari URL /tree/<branch> atau #branch)")
+        form.addRow("Branch (Khusus Git Source):", self.edt_branch)
+
+        # Target (Lokal - Editable)
         dst_row = QHBoxLayout()
         self.edt_target = QLineEdit(self)
-        self.edt_target.setPlaceholderText("Path folder lokal ATAU https://github.com/org/repo/tree/main")
         btn_dst = QPushButton("Browse...", self)
         btn_dst.clicked.connect(self._browse_target)
         dst_row.addWidget(self.edt_target, 1)
         dst_row.addWidget(btn_dst)
-        form.addRow("Target (Read-Only / Git URL):", dst_row)
-
-        # Branch opsional (otomatis terdeteksi dari URL jika kosong)
-        self.edt_branch = QLineEdit(self)
-        self.edt_branch.setPlaceholderText("Opsional (otomatis dideteksi dari URL /tree/<branch> atau #branch)")
-        form.addRow("Branch (Khusus Git):", self.edt_branch)
+        form.addRow("Target (Lokal - Editable):", dst_row)
 
         layout.addLayout(form)
 
@@ -586,14 +587,15 @@ class FolderTargetDialog(QDialog):
         layout.addWidget(buttons)
 
     def _browse_source(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Source (Lokal)")
+        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Source (Read-Only)")
         if path:
             self.edt_source.setText(path)
 
     def _browse_target(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Target (Read-Only)")
+        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Target (Lokal - Editable)")
         if path:
             self.edt_target.setText(path)
+
 
 class MainWindow(QMainWindow):
     """Jendela utama PyMerge Studio dengan manajemen tab sesi, RibbonBar, dan ekspor laporan."""
@@ -809,7 +811,10 @@ class MainWindow(QMainWindow):
         try:
             saved_path = target_editor.save_pane_to_disk(which)
             self.status_bar.showMessage(f"Berhasil menyimpan ke: {saved_path}")
-        except (ValueError, PermissionError) as exc:
+        except PermissionError as exc:
+            self.status_bar.showMessage(str(exc))
+            QMessageBox.information(self, "Panel Read-Only", str(exc))
+        except ValueError as exc:
             # Jika belum memiliki path disk (misal sesi kosong), minta lokasi Save As
             save_path, _ = QFileDialog.getSaveFileName(self, f"Simpan Panel {which.title()}")
             if save_path:
@@ -834,9 +839,11 @@ class MainWindow(QMainWindow):
         closable: bool = False,
     ) -> None:
         """Membuka perbandingan dua berkas atau dua folder secara otomatis sesuai tipe input."""
-        if (Path(left_path).is_dir() or FolderScanner.is_archive_path(left_path)) and (
-            Path(right_path).is_dir() or FolderScanner.is_archive_path(right_path)
-        ):
+        if (
+            ScmClient.is_git_url(left_path)
+            or Path(left_path).is_dir()
+            or FolderScanner.is_archive_path(left_path)
+        ) and (Path(right_path).is_dir() or FolderScanner.is_archive_path(right_path)):
             self.open_folder_comparison(left_path, right_path, closable=closable)
             return
 
@@ -884,7 +891,13 @@ class MainWindow(QMainWindow):
         closable: bool = False,
     ) -> None:
         p_left, p_right = pair
-        editor_view = DiffEditorView(mode="two_way", read_only_right=True, parent=self)
+        right_is_ro = ("::" in right_path) or FolderScanner.is_archive_path(right_path)
+        editor_view = DiffEditorView(
+            mode="two_way",
+            read_only_left=True,
+            read_only_right=right_is_ro,
+            parent=self,
+        )
         editor_view.set_theme(self._is_dark)
         editor_view.set_filter_config(self._build_current_filter_config())
         editor_view.statusMessageChanged.connect(self.status_bar.showMessage)
@@ -966,10 +979,10 @@ class MainWindow(QMainWindow):
         self,
         source_dir: str,
         target_dir: str,
-        target_branch: str | None = None,
+        source_branch: str | None = None,
         closable: bool = False,
     ) -> None:
-        """Membuka tab perbandingan folder / arsip .zip/.tar / URL Git remote."""
+        """Membuka tab perbandingan folder / arsip .zip/.tar / URL Git remote pada panel Source."""
         folder_view = FolderCompareView(self)
         folder_view.set_theme(self._is_dark)
         folder_view.set_filter_config(self._build_current_filter_config())
@@ -977,17 +990,21 @@ class MainWindow(QMainWindow):
         folder_view.statusMessageChanged.connect(self.status_bar.showMessage)
         folder_view.openFileTabRequested.connect(self._open_file_tab_from_folder)
 
-        target_name = target_dir.rstrip("/").split("/")[-1] if ScmClient.is_git_url(target_dir) else Path(target_dir).name
-        title = f"Folder: {Path(source_dir).name} ↔ {target_name}"
+        source_name = (
+            source_dir.rstrip("/").split("/")[-1]
+            if ScmClient.is_git_url(source_dir)
+            else Path(source_dir).name
+        )
+        title = f"Folder: {source_name} ↔ {Path(target_dir).name}"
         self._add_session_tab(folder_view, title, closable=closable)
-        folder_view.load_folders(source_dir, target_dir, target_branch=target_branch)
+        folder_view.load_folders(source_dir, target_dir, source_branch=source_branch)
         self.db.add_session("folder", source_dir, target_dir, title=title)
 
     def prompt_new_two_way(self) -> None:
-        left, _ = QFileDialog.getOpenFileName(self, "Pilih File Kiri (Source)")
+        left, _ = QFileDialog.getOpenFileName(self, "Pilih File Kiri (Source - Read-Only)")
         if not left:
             return
-        right, _ = QFileDialog.getOpenFileName(self, "Pilih File Kanan (Target)")
+        right, _ = QFileDialog.getOpenFileName(self, "Pilih File Kanan (Target - Editable)")
         if not right:
             return
         self.open_two_way_paths(left, right)
@@ -1013,7 +1030,7 @@ class MainWindow(QMainWindow):
         branch = dlg.edt_branch.text().strip() or None
         if not src or not dst:
             return
-        self.open_folder_comparison(src, dst, target_branch=branch)
+        self.open_folder_comparison(src, dst, source_branch=branch)
 
     def prompt_new_media_compare(self) -> None:
         left, _ = QFileDialog.getOpenFileName(self, "Pilih Gambar / File Biner Kiri")
@@ -1072,7 +1089,12 @@ class MainWindow(QMainWindow):
 
     def _on_scm_fetched(self, local_path: str, data: tuple[str, str, str]) -> None:
         rev_text, local_text, rev_label = data
-        editor = DiffEditorView(mode="two_way", read_only_right=True, parent=self)
+        editor = DiffEditorView(
+            mode="two_way",
+            read_only_left=True,
+            read_only_right=False,
+            parent=self,
+        )
         editor.set_theme(self._is_dark)
         editor.set_filter_config(self._build_current_filter_config())
         editor.statusMessageChanged.connect(self.status_bar.showMessage)

@@ -41,3 +41,6 @@ python scripts\build_standalone_zip.py --mingw64 --clean-temp
 
 :: Kemas ulang ZIP tanpa kompilasi ulang (tetap tervalidasi terhadap src\)
 python scripts\build_standalone_zip.py --skip-compile
+
+
+start.bat --folder https://github.com/org/repo/tree/develop C:\Project\Lokal
