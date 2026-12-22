@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
+    QTabBar,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -539,6 +540,60 @@ class ScmCompareDialog(QDialog):
         if path:
             self.edt_file.setText(path)
 
+class FolderTargetDialog(QDialog):
+    """Dialog pemilihan Source lokal dan Target (Folder Lokal atau URL Git/GitHub)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Folder / Git Repository Comparison — PyMerge Studio")
+        self.resize(620, 210)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        # Source (Lokal)
+        src_row = QHBoxLayout()
+        self.edt_source = QLineEdit(self)
+        btn_src = QPushButton("Browse...", self)
+        btn_src.clicked.connect(self._browse_source)
+        src_row.addWidget(self.edt_source, 1)
+        src_row.addWidget(btn_src)
+        form.addRow("Source (Lokal - Editable):", src_row)
+
+        # Target (Folder Lokal / Arsip / URL Git)
+        dst_row = QHBoxLayout()
+        self.edt_target = QLineEdit(self)
+        self.edt_target.setPlaceholderText("Path folder lokal ATAU https://github.com/org/repo/tree/main")
+        btn_dst = QPushButton("Browse...", self)
+        btn_dst.clicked.connect(self._browse_target)
+        dst_row.addWidget(self.edt_target, 1)
+        dst_row.addWidget(btn_dst)
+        form.addRow("Target (Read-Only / Git URL):", dst_row)
+
+        # Branch opsional (otomatis terdeteksi dari URL jika kosong)
+        self.edt_branch = QLineEdit(self)
+        self.edt_branch.setPlaceholderText("Opsional (otomatis dideteksi dari URL /tree/<branch> atau #branch)")
+        form.addRow("Branch (Khusus Git):", self.edt_branch)
+
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _browse_source(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Source (Lokal)")
+        if path:
+            self.edt_source.setText(path)
+
+    def _browse_target(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Pilih Folder Target (Read-Only)")
+        if path:
+            self.edt_target.setText(path)
 
 class MainWindow(QMainWindow):
     """Jendela utama PyMerge Studio dengan manajemen tab sesi, RibbonBar, dan ekspor laporan."""
@@ -564,6 +619,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme(self._is_dark)
+        ScmClient().cleanup_stale_temp_dirs(max_age_hours=24.0)
 
     def _build_ui(self) -> None:
         central = QWidget(self)
@@ -671,11 +727,35 @@ class MainWindow(QMainWindow):
     def _toggle_theme(self) -> None:
         self._apply_theme(not self._is_dark)
 
+    def _add_session_tab(
+        self,
+        widget: QWidget,
+        title: str,
+        *,
+        closable: bool = False,
+    ) -> int:
+        """Menambahkan tab sesi; hapus tombol × jika tab dikunci."""
+        widget.setProperty("tab_closable", closable)
+        idx = self.session_tabs.addTab(widget, title)
+        if not closable:
+            tab_bar = self.session_tabs.tabBar()
+            tab_bar.setTabButton(idx, QTabBar.ButtonPosition.RightSide, None)
+            tab_bar.setTabButton(idx, QTabBar.ButtonPosition.LeftSide, None)
+        self.session_tabs.setCurrentIndex(idx)
+        return idx
+
+    def _open_file_tab_from_folder(self, left_path: str, right_path: str) -> None:
+        """Membuka tab hasil double-click dari FolderCompareView (boleh di-close)."""
+        self.open_two_way_paths(left_path, right_path, closable=True)
+
     def _close_tab(self, index: int) -> None:
         widget = self.session_tabs.widget(index)
+        if widget is None or not bool(widget.property("tab_closable")):
+            return
+        if isinstance(widget, FolderCompareView):
+            widget.cleanup_temp_git()
         self.session_tabs.removeTab(index)
-        if widget is not None:
-            widget.deleteLater()
+        widget.deleteLater()
 
     def _on_active_tab_changed(self, index: int) -> None:
         widget = self.session_tabs.widget(index)
@@ -747,12 +827,17 @@ class MainWindow(QMainWindow):
             else:
                 self.status_bar.showMessage(str(exc))
 
-    def open_two_way_paths(self, left_path: str, right_path: str) -> None:
+    def open_two_way_paths(
+        self,
+        left_path: str,
+        right_path: str,
+        closable: bool = False,
+    ) -> None:
         """Membuka perbandingan dua berkas atau dua folder secara otomatis sesuai tipe input."""
         if (Path(left_path).is_dir() or FolderScanner.is_archive_path(left_path)) and (
             Path(right_path).is_dir() or FolderScanner.is_archive_path(right_path)
         ):
-            self.open_folder_comparison(left_path, right_path)
+            self.open_folder_comparison(left_path, right_path, closable=closable)
             return
 
         kind = DocumentParser.detect_kind(left_path)
@@ -761,8 +846,7 @@ class MainWindow(QMainWindow):
             media_view.set_theme(self._is_dark)
             media_view.statusMessageChanged.connect(self.status_bar.showMessage)
             title = f"Img: {Path(left_path).name} ↔ {Path(right_path).name}"
-            idx = self.session_tabs.addTab(media_view, title)
-            self.session_tabs.setCurrentIndex(idx)
+            self._add_session_tab(media_view, title, closable=closable)
             media_view.load_images(left_path, right_path, Path(left_path).name, Path(right_path).name)
             self.db.add_session("image", left_path, right_path, title=title)
             return
@@ -772,8 +856,7 @@ class MainWindow(QMainWindow):
             media_view.set_theme(self._is_dark)
             media_view.statusMessageChanged.connect(self.status_bar.showMessage)
             title = f"Hex: {Path(left_path).name} ↔ {Path(right_path).name}"
-            idx = self.session_tabs.addTab(media_view, title)
-            self.session_tabs.setCurrentIndex(idx)
+            self._add_session_tab(media_view, title, closable=closable)
             media_view.load_binaries(left_path, right_path)
             self.db.add_session("binary", left_path, right_path, title=title)
             return
@@ -786,7 +869,9 @@ class MainWindow(QMainWindow):
 
         task = _MainAsyncTask(_parse_both)
         task.signals.finished.connect(
-            lambda pair: self._on_two_way_docs_parsed(left_path, right_path, pair)  # type: ignore[arg-type]
+            lambda pair, can_close=closable: self._on_two_way_docs_parsed(
+                left_path, right_path, pair, closable=can_close  # type: ignore[arg-type]
+            )
         )
         task.signals.failed.connect(lambda err: QMessageBox.critical(self, "Error Membaca File", err))
         self._thread_pool.start(task)
@@ -796,9 +881,10 @@ class MainWindow(QMainWindow):
         left_path: str,
         right_path: str,
         pair: tuple[ParsedDocument, ParsedDocument],
+        closable: bool = False,
     ) -> None:
         p_left, p_right = pair
-        editor_view = DiffEditorView(mode="two_way", read_only_right=False, parent=self)
+        editor_view = DiffEditorView(mode="two_way", read_only_right=True, parent=self)
         editor_view.set_theme(self._is_dark)
         editor_view.set_filter_config(self._build_current_filter_config())
         editor_view.statusMessageChanged.connect(self.status_bar.showMessage)
@@ -807,8 +893,7 @@ class MainWindow(QMainWindow):
         r_note = f" ({p_right.metadata_note})" if p_right.metadata_note else ""
 
         title = f"{Path(left_path.split('::')[-1]).name} ↔ {Path(right_path.split('::')[-1]).name}"
-        idx = self.session_tabs.addTab(editor_view, title)
-        self.session_tabs.setCurrentIndex(idx)
+        self._add_session_tab(editor_view, title, closable=closable)
 
         editor_view.load_two_way(
             left_text=p_left.text,
@@ -861,8 +946,7 @@ class MainWindow(QMainWindow):
         editor_view.statusMessageChanged.connect(self.status_bar.showMessage)
 
         title = f"3-Way: {Path(base_path).name}"
-        idx = self.session_tabs.addTab(editor_view, title)
-        self.session_tabs.setCurrentIndex(idx)
+        self._add_session_tab(editor_view, title, closable=False)
 
         target_center_save = self._merge_output_path or base_path
         editor_view.load_three_way(
@@ -878,19 +962,25 @@ class MainWindow(QMainWindow):
         )
         self.db.add_session("file_3way", left_path, right_path, center_path=base_path, title=title)
 
-    def open_folder_comparison(self, source_dir: str, target_dir: str) -> None:
-        """Membuka tab perbandingan folder / arsip .zip/.tar dengan split-view file comparison."""
+    def open_folder_comparison(
+        self,
+        source_dir: str,
+        target_dir: str,
+        target_branch: str | None = None,
+        closable: bool = False,
+    ) -> None:
+        """Membuka tab perbandingan folder / arsip .zip/.tar / URL Git remote."""
         folder_view = FolderCompareView(self)
         folder_view.set_theme(self._is_dark)
         folder_view.set_filter_config(self._build_current_filter_config())
         folder_view.set_split_view_enabled(self.ribbon.btn_split_folder.isChecked())
         folder_view.statusMessageChanged.connect(self.status_bar.showMessage)
-        folder_view.openFileTabRequested.connect(self.open_two_way_paths)
+        folder_view.openFileTabRequested.connect(self._open_file_tab_from_folder)
 
-        title = f"Folder: {Path(source_dir).name} ↔ {Path(target_dir).name}"
-        idx = self.session_tabs.addTab(folder_view, title)
-        self.session_tabs.setCurrentIndex(idx)
-        folder_view.load_folders(source_dir, target_dir)
+        target_name = target_dir.rstrip("/").split("/")[-1] if ScmClient.is_git_url(target_dir) else Path(target_dir).name
+        title = f"Folder: {Path(source_dir).name} ↔ {target_name}"
+        self._add_session_tab(folder_view, title, closable=closable)
+        folder_view.load_folders(source_dir, target_dir, target_branch=target_branch)
         self.db.add_session("folder", source_dir, target_dir, title=title)
 
     def prompt_new_two_way(self) -> None:
@@ -915,13 +1005,15 @@ class MainWindow(QMainWindow):
         self.open_three_way_paths(left, base, right)
 
     def prompt_new_folder_compare(self) -> None:
-        src = QFileDialog.getExistingDirectory(self, "Pilih Folder Source (Kiri - Dapat Dimodifikasi)")
-        if not src:
+        dlg = FolderTargetDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        dst = QFileDialog.getExistingDirectory(self, "Pilih Folder Target (Kanan - Strictly Read-Only)")
-        if not dst:
+        src = dlg.edt_source.text().strip()
+        dst = dlg.edt_target.text().strip()
+        branch = dlg.edt_branch.text().strip() or None
+        if not src or not dst:
             return
-        self.open_folder_comparison(src, dst)
+        self.open_folder_comparison(src, dst, target_branch=branch)
 
     def prompt_new_media_compare(self) -> None:
         left, _ = QFileDialog.getOpenFileName(self, "Pilih Gambar / File Biner Kiri")
@@ -980,14 +1072,13 @@ class MainWindow(QMainWindow):
 
     def _on_scm_fetched(self, local_path: str, data: tuple[str, str, str]) -> None:
         rev_text, local_text, rev_label = data
-        editor = DiffEditorView(mode="two_way", read_only_right=False, parent=self)
+        editor = DiffEditorView(mode="two_way", read_only_right=True, parent=self)
         editor.set_theme(self._is_dark)
         editor.set_filter_config(self._build_current_filter_config())
         editor.statusMessageChanged.connect(self.status_bar.showMessage)
 
         title = f"SCM: {Path(local_path).name} ({rev_label})"
-        idx = self.session_tabs.addTab(editor, title)
-        self.session_tabs.setCurrentIndex(idx)
+        self._add_session_tab(editor, title, closable=False)
         editor.load_two_way(
             left_text=rev_text,
             right_text=local_text,
@@ -1078,7 +1169,13 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Gagal Mengekspor Laporan", str(exc))
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        # Jika dijalankan sebagai Git mergetool dengan -o $MERGED, simpan otomatis hasil panel tengah
+        # Bersihkan seluruh folder temp Git dari tab FolderCompareView yang masih terbuka
+        for idx in range(self.session_tabs.count()):
+            w = self.session_tabs.widget(idx)
+            if isinstance(w, FolderCompareView):
+                w.cleanup_temp_git()
+
+        # Simpan otomatis hasil panel tengah jika dijalankan sebagai Git mergetool (-o $MERGED)
         if self._merge_output_path:
             for idx in range(self.session_tabs.count()):
                 w = self.session_tabs.widget(idx)

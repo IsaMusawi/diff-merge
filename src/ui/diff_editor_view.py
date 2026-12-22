@@ -632,7 +632,7 @@ class DiffEditorView(QWidget):
     def __init__(
         self,
         mode: str = "two_way",
-        read_only_right: bool = False,
+        read_only_right: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)

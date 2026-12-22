@@ -33,4 +33,11 @@ git config --global merge.tool pymerge
 git config --global mergetool.pymerge.cmd "python \"C:/Path/Ke/pymerge_studio/main.py\" --merge \"$LOCAL\" \"$BASE\" \"$REMOTE\" -o \"$MERGED\""
 git config --global mergetool.trustExitCode true
 
-python scripts\package_zip.py --compile --mingw64 --zip-name PyMergeStudio-win64-cp312.zip
+:: Build penuh + bundel runtime (MinGW64)
+python scripts\build_standalone_zip.py --mingw64
+
+:: Build penuh sambil membersihkan sisa clone Git di temp\ root proyek
+python scripts\build_standalone_zip.py --mingw64 --clean-temp
+
+:: Kemas ulang ZIP tanpa kompilasi ulang (tetap tervalidasi terhadap src\)
+python scripts\build_standalone_zip.py --skip-compile
